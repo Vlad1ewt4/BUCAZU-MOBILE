@@ -1,0 +1,107 @@
+name: BUCAZU iOS Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Source branch or tag"
+        default: "v0.3.2"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    env:
+      THEFT4_BUILD_JOBS: "2"
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+
+      - name: Prepare Xcode
+        run: |
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Prepare dependencies
+        run: |
+          cmake --version
+          python3 tools/setup_repo.py
+          python3 tools/setup_repo.py --check
+
+      - name: Download XeniOS dependencies
+        run: |
+          git clone --recurse-submodules \
+            --branch xenios \
+            https://github.com/xenios-jp/XeniOS.git \
+            ../XeniOS
+
+      - name: Build iOS libraries
+        run: |
+          cmake -S ../XeniOS \
+            -B ../XeniOS/build-ios-xcode \
+            -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DXENIA_ENABLE_IOS_MOLTENVK=ON
+
+          cmake --build ../XeniOS/build-ios-xcode \
+            --config Release \
+            --target MoltenVK MoltenVK_Common \
+            MoltenVK_ShaderConverter \
+            spirv-cross SPIRV-Tools-static \
+            --parallel 2
+
+      - name: Build Metal shader tools
+        run: |
+          cmake -S tools/direct-metal \
+            -B out/direct-metal/build \
+            -DCMAKE_BUILD_TYPE=Release
+
+          cmake --build out/direct-metal/build \
+            --parallel 2
+
+      - name: Compile Metal shaders
+        run: |
+          out/direct-metal/build/metal_shader_export \
+            out/direct-metal/corpus
+
+          out/direct-metal/build/metal_host_shader_export \
+            out/direct-metal/host-corpus
+
+          python3 tools/direct-metal/compile_shaders.py \
+            out/direct-metal/corpus \
+            out/direct-metal/ios --platform ios
+
+          python3 tools/direct-metal/compile_shaders.py \
+            out/direct-metal/host-corpus \
+            out/direct-metal/ios/Host --platform ios
+
+      - name: Build iPhone IPA
+        run: |
+          export THEFT4_METAL_LIBRARIES="$PWD/out/direct-metal/ios"
+          export THEFT4_METAL_HOST_LIBRARIES="$PWD/out/direct-metal/ios/Host"
+          export THEFT4_MOLTENVK_IOS_LIB_DIR="$(cd ../XeniOS && pwd)/build-ios-xcode/obj/iOS/Release"
+
+          chmod +x tools/build_ios_release.sh
+          chmod +x tools/package_ios_ipa.sh
+
+          ./tools/build_ios_release.sh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BUCAZU-iOS-Build
+          path: dist/*.ipa
+          if-no-files-found: error
