@@ -1,3 +1,4 @@
+
 name: BUCAZU iOS Build
 
 on:
@@ -50,6 +51,14 @@ jobs:
             2f888db75858b8f52a88e2e531e895be6442228a
 
           git -C ../XeniOS submodule update --init --recursive
+
+      - name: Fetch XeniOS required data
+        run: |
+          cd ../XeniOS
+          python3 xb fetchdata
+
+          test -d build/data_repos/game-patches/patches
+          test -f build/data_repos/SDL_GameControllerDB/gamecontrollerdb.txt
 
       - name: Build host shader compiler
         run: |
