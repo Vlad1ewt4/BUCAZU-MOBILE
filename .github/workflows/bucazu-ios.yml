@@ -5,7 +5,7 @@ on:
     inputs:
       source_ref:
         description: "Source branch or tag"
-        default: "v0.3.2"
+        default: "main"
         required: true
 
 permissions:
@@ -39,12 +39,32 @@ jobs:
           python3 tools/setup_repo.py
           python3 tools/setup_repo.py --check
 
-      - name: Download XeniOS dependencies
+      - name: Download compatible XeniOS
         run: |
-          git clone --recurse-submodules \
-            --branch xenios \
+          git clone --no-checkout \
+            --branch preview \
             https://github.com/xenios-jp/XeniOS.git \
             ../XeniOS
+
+          git -C ../XeniOS checkout --detach \
+            2f888db75858b8f52a88e2e531e895be6442228a
+
+          git -C ../XeniOS submodule update --init --recursive
+
+      - name: Build host shader compiler
+        run: |
+          cmake -S ../XeniOS \
+            -B ../XeniOS/build \
+            -G Xcode \
+            -DCMAKE_OSX_SYSROOT=macosx \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+          cmake --build ../XeniOS/build \
+            --config Release \
+            --target xenia-shader-cc \
+            --parallel 2
+
+          test -x ../XeniOS/build/host_tools/Release/xenia-shader-cc
 
       - name: Build iOS libraries
         run: |
@@ -54,6 +74,7 @@ jobs:
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
             -DXENIA_ENABLE_IOS_MOLTENVK=ON
 
           cmake --build ../XeniOS/build-ios-xcode \
