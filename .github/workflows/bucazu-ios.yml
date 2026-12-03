@@ -45,6 +45,11 @@ jobs:
           c++ -std=c++17 -O2 -Iios/bridge ios/tests/device_profile_test.cpp -o "$RUNNER_TEMP/device-profile-test"
           "$RUNNER_TEMP/device-profile-test"
 
+      - name: Verify mobile touch layout
+        run: |
+          c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_layout_test.cpp -o "$RUNNER_TEMP/touch-layout-test"
+          "$RUNNER_TEMP/touch-layout-test"
+
       - name: Verify shared Metal frame surface admission
         run: |
           c++ -std=c++20 -O2 -Iios/bridge -Ithirdparty/json/single_include \

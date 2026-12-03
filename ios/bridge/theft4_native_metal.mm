@@ -583,7 +583,14 @@ template<bool Diagnostics> bool Frame::EncodeImpl(const Draw& d, std::string& er
         !impl_->ValidView<Diagnostics>(d.vertices[s], last * p.strides[s] + p.attribute_extents[s]))
       return Error(error, "Invalid Metal vertex stream range");
   }
+  // Pack the bindings while validating, then issue only the changed range for
+  // each stage. The draw retains the objects and rejected packets never touch
+  // the encoder or its cached state.
+  auto& cached=impl_->state;
+  id<MTLTexture> __unsafe_unretained textures[2][31]{};
+  id<MTLSamplerState> __unsafe_unretained samplers[2][16]{};
   uint32_t texture_masks[2]{}, sampler_masks[2]{};
+  uint32_t changed_textures[2]{}, changed_samplers[2]{};
   for (const auto& b : d.textures) {
     const unsigned s = b.stage == Stage::Vertex ? 0 : 1;
     const auto& abi = s ? p.fragment : p.vertex;
@@ -593,21 +600,29 @@ template<bool Diagnostics> bool Frame::EncodeImpl(const Draw& d, std::string& er
     const auto& traits=impl_->ShapeFor<Diagnostics>(b.texture);
     if(traits.framebuffer_only||traits.type!=abi.texture_types[b.index])
       return Error(error, "Invalid Metal texture binding");
-    texture_masks[s] |= 1u << b.index;
+    const uint32_t bit=1u<<b.index;
+    texture_masks[s]|=bit;
+    textures[s][b.index]=b.texture;
+    const auto& previous=s?cached.fragment_textures:cached.vertex_textures;
+    if(previous[b.index]!=(__bridge const void*)b.texture)changed_textures[s]|=bit;
   }
   for (const auto& b : d.samplers) {
     const unsigned s = b.stage == Stage::Vertex ? 0 : 1;
     const auto& abi = s ? p.fragment : p.vertex;
     if ((b.stage!=Stage::Vertex&&b.stage!=Stage::Fragment) || b.index >= 16 || !b.sampler || !(abi.samplers & (1u << b.index)) ||
         (sampler_masks[s] & (1u << b.index))) return Error(error, "Invalid Metal sampler binding");
-    sampler_masks[s] |= 1u << b.index;
+    const uint32_t bit=1u<<b.index;
+    sampler_masks[s]|=bit;
+    samplers[s][b.index]=b.sampler;
+    const auto& previous=s?cached.fragment_samplers:cached.vertex_samplers;
+    if(previous[b.index]!=(__bridge const void*)b.sampler)changed_samplers[s]|=bit;
   }
   if (texture_masks[0] != p.vertex.textures || texture_masks[1] != p.fragment.textures ||
       sampler_masks[0] != p.vertex.samplers || sampler_masks[1] != p.fragment.samplers)
     return Error(error, "Incomplete Metal game resource bindings");
   // Admission is complete. No binding changes happen before every range and
   // interface has been checked, so a rejected packet cannot corrupt a later draw.
-  auto e = impl_->encoder;auto& cached=impl_->state;auto& stats=impl_->stats;
+  auto e=impl_->encoder;auto& stats=impl_->stats;
   const bool first=!cached.valid;
   const auto changed=[&](bool difference,auto&& apply) {
     if(first||difference){apply();if constexpr(Diagnostics)++stats.state_calls;}else {if constexpr(Diagnostics)++stats.avoided_calls;}
@@ -646,39 +661,28 @@ template<bool Diagnostics> bool Frame::EncodeImpl(const Draw& d, std::string& er
   }
   for(NSUInteger slot=0;slot<kGameVertexStreamCount;++slot)if(p.vertex_streams&(1u<<slot))
     buffer(Stage::Vertex,slot+8,d.vertices[slot]);
-  // Batch each changed stage range in one driver call. The draw still owns
-  // and validates every texture/sampler; unused holes are explicitly nil.
-  for(Stage stage:{Stage::Vertex,Stage::Fragment}) {
-    id<MTLTexture> __unsafe_unretained textures[31]={};
-    auto& previous=stage==Stage::Vertex?cached.vertex_textures:cached.fragment_textures;
-    NSUInteger first_changed=31,last_changed=0;
-    for(const auto& binding:d.textures)if(binding.stage==stage) {
-      textures[binding.index]=binding.texture;
-      const auto object=(__bridge const void*)binding.texture;
-      if(previous[binding.index]==object){if constexpr(Diagnostics)++stats.avoided_calls;continue;}
-      first_changed=std::min(first_changed,binding.index);last_changed=std::max(last_changed,binding.index);
+  // Any unused slots inside the changed range are nil, as in the old encoder.
+  for(unsigned s=0;s<2;++s) {
+    if constexpr(Diagnostics) {
+      stats.avoided_calls+=std::popcount(texture_masks[s]&~changed_textures[s]);
+      stats.avoided_calls+=std::popcount(sampler_masks[s]&~changed_samplers[s]);
     }
-    if(first_changed!=31) {
-      const auto range=NSMakeRange(first_changed,last_changed-first_changed+1);
-      if(stage==Stage::Vertex)[e setVertexTextures:textures+first_changed withRange:range];
-      else [e setFragmentTextures:textures+first_changed withRange:range];
-      for(NSUInteger i=first_changed;i<=last_changed;++i)previous[i]=(__bridge const void*)textures[i];
+    if(const auto mask=changed_textures[s]) {
+      const NSUInteger first_slot=std::countr_zero(mask),end_slot=std::bit_width(mask);
+      const auto range=NSMakeRange(first_slot,end_slot-first_slot);
+      if(s==0)[e setVertexTextures:textures[s]+first_slot withRange:range];
+      else [e setFragmentTextures:textures[s]+first_slot withRange:range];
+      auto& previous=s?cached.fragment_textures:cached.vertex_textures;
+      for(NSUInteger i=first_slot;i<end_slot;++i)previous[i]=(__bridge const void*)textures[s][i];
       if constexpr(Diagnostics)++stats.texture_calls;
     }
-    id<MTLSamplerState> __unsafe_unretained samplers[16]={};
-    auto& old_samplers=stage==Stage::Vertex?cached.vertex_samplers:cached.fragment_samplers;
-    first_changed=16;last_changed=0;
-    for(const auto& binding:d.samplers)if(binding.stage==stage) {
-      samplers[binding.index]=binding.sampler;
-      const auto object=(__bridge const void*)binding.sampler;
-      if(old_samplers[binding.index]==object){if constexpr(Diagnostics)++stats.avoided_calls;continue;}
-      first_changed=std::min(first_changed,binding.index);last_changed=std::max(last_changed,binding.index);
-    }
-    if(first_changed!=16) {
-      const auto range=NSMakeRange(first_changed,last_changed-first_changed+1);
-      if(stage==Stage::Vertex)[e setVertexSamplerStates:samplers+first_changed withRange:range];
-      else [e setFragmentSamplerStates:samplers+first_changed withRange:range];
-      for(NSUInteger i=first_changed;i<=last_changed;++i)old_samplers[i]=(__bridge const void*)samplers[i];
+    if(const auto mask=changed_samplers[s]) {
+      const NSUInteger first_slot=std::countr_zero(mask),end_slot=std::bit_width(mask);
+      const auto range=NSMakeRange(first_slot,end_slot-first_slot);
+      if(s==0)[e setVertexSamplerStates:samplers[s]+first_slot withRange:range];
+      else [e setFragmentSamplerStates:samplers[s]+first_slot withRange:range];
+      auto& previous=s?cached.fragment_samplers:cached.vertex_samplers;
+      for(NSUInteger i=first_slot;i<end_slot;++i)previous[i]=(__bridge const void*)samplers[s][i];
       if constexpr(Diagnostics)++stats.sampler_calls;
     }
   }
