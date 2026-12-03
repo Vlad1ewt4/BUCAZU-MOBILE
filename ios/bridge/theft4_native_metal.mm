@@ -1,6 +1,7 @@
 #include "theft4_retail_mode.h"
 #include "theft4_trait_cache.h"
 #include "theft4_native_metal.h"
+#include "theft4_rect_clear_shader.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -60,6 +61,7 @@ struct Renderer::Impl {
     auto operator<=>(const ClearKey&) const = default;
   };
   struct ClearPipeline { id<MTLRenderPipelineState> pipeline;id<MTLDepthStencilState> depth; };
+  struct ClearFunctions { id<MTLFunction> vertex=nil;id<MTLFunction> fragment=nil; };
   std::map<ClearKey,ClearPipeline> clears;
   std::map<std::array<uint32_t,16>,id<MTLDepthStencilState>> depth_states;
   id<MTLDepthStencilState> DepthState(MTLDepthStencilDescriptor* descriptor) {
@@ -77,9 +79,11 @@ struct Renderer::Impl {
     auto state=[device newDepthStencilStateWithDescriptor:descriptor];
     if(state)depth_states.emplace(key,state);return state;
   }
-  std::map<uint32_t,id<MTLLibrary>> clear_libraries;
+  id<MTLLibrary> rect_clear_library=nil;
+  std::array<ClearFunctions,kRectClearSignatureCount> clear_functions{};
   bool clear_recipes_dirty=false;
   id<MTLRenderPipelineState> BuildState(MTLRenderPipelineDescriptor*,std::string&);
+  bool PrepareClearFunctions(uint32_t signature,std::string&);
   const ClearPipeline* PrepareClear(const ClearKey&,std::string&);
   id<MTLDevice> device = MTLCreateSystemDefaultDevice();
   id<MTLCommandQueue> queue = nil;
@@ -114,42 +118,45 @@ id<MTLRenderPipelineState> Renderer::Impl::BuildState(MTLRenderPipelineDescripto
   if (!state) { error = Description(e); return nil; }
   return state;
 }
+bool Renderer::Impl::PrepareClearFunctions(uint32_t signature,std::string& error) {
+  auto& functions=clear_functions[signature];
+  if(functions.vertex&&functions.fragment)return true;
+
+  NSString* vertex_name=[NSString stringWithUTF8String:kRectClearVertexName];
+  NSString* fragment_name=[NSString stringWithUTF8String:RectClearFragmentName(signature).c_str()];
+  auto library=rect_clear_library;
+  functions.vertex=[library newFunctionWithName:vertex_name];
+  functions.fragment=[library newFunctionWithName:fragment_name];
+  if(functions.vertex&&functions.fragment)return true;
+
+  // Standalone tools and older shader packs can still supply the same utility
+  // through Metal's source compiler. The normal app bundles its library.
+  NSError* e=nil;
+  auto options=[MTLCompileOptions new];options.languageVersion=MTLLanguageVersion2_4;
+  {
+    CompilationTimer timer(compilation.library_ms);
+    const auto source=RectClearShaderSource(signature);
+    library=[device newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&e];
+  }
+  if(!library){error=Description(e);return false;}
+  functions.vertex=[library newFunctionWithName:vertex_name];
+  functions.fragment=[library newFunctionWithName:fragment_name];
+  if(!functions.vertex||!functions.fragment)return Error(error,"Metal rectangular clear shader entry point is missing");
+  return true;
+}
 const Renderer::Impl::ClearPipeline* Renderer::Impl::PrepareClear(const ClearKey& key,std::string& error) {
   auto& cache=clears;
   auto found=cache.find(key);
   if(found==cache.end()) {
     // This utility pipeline is cached by attachment shape and aspect mask.
     // No guest constants, draw state, blend state or shaders participate.
-    std::string source="#include <metal_stdlib>\nusing namespace metal;\n"
-      "struct V { float4 p [[position]]; };\n"
-      "vertex V clear_vs(uint id [[vertex_id]]) { const float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)}; return V{float4(p[id],0,1)}; }\n";
-    bool output=key.depth;
-    for(size_t i=0;i<4;++i)output|=key.formats[i]!=MTLPixelFormatInvalid;
-    if(output) {
-      source+="struct O { ";
-      for(size_t i=0;i<4;++i)if(key.formats[i]!=MTLPixelFormatInvalid)
-        source+="float4 c"+std::to_string(i)+" [[color("+std::to_string(i)+")]]; ";
-      if(key.depth)source+="float d [[depth(any)]]; ";
-      source+="};\nfragment O clear_fs(constant float4* data [[buffer(0)]]) { O o; ";
-      for(size_t i=0;i<4;++i)if(key.formats[i]!=MTLPixelFormatInvalid)
-        source+="o.c"+std::to_string(i)+"=data[0]; ";
-      if(key.depth)source+="o.d=data[1].x; ";
-      source+="return o; }\n";
-    }else source+="fragment void clear_fs() {}\n";
-    uint32_t signature=key.depth?16u:0u;
-    for(size_t i=0;i<4;++i)if(key.formats[i]!=MTLPixelFormatInvalid)signature|=1u<<i;
-    id<MTLLibrary> library=nil;
-    if(auto cached=clear_libraries.find(signature);cached!=clear_libraries.end())library=cached->second;
-    else {
-      NSError* e=nil;auto options=[MTLCompileOptions new];options.languageVersion=MTLLanguageVersion2_4;
-      CompilationTimer timer(compilation.library_ms);
-      library=[device newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&e];
-      if(!library){error=Description(e);return nullptr;}
-      clear_libraries.emplace(signature,library);
-    }
+    uint32_t signature=key.depth?kRectClearDepthBit:0u;
+    for(size_t i=0;i<kRectClearColorSlots;++i)if(key.formats[i]!=MTLPixelFormatInvalid)signature|=1u<<i;
+    if(!PrepareClearFunctions(signature,error))return nullptr;
+    const auto& functions=clear_functions[signature];
     auto fixed=[MTLRenderPipelineDescriptor new];fixed.label=@"Theft4 Rectangular Attachment Clear";
-    fixed.vertexFunction=[library newFunctionWithName:@"clear_vs"];
-    fixed.fragmentFunction=[library newFunctionWithName:@"clear_fs"];fixed.rasterSampleCount=key.samples;
+    fixed.vertexFunction=functions.vertex;
+    fixed.fragmentFunction=functions.fragment;fixed.rasterSampleCount=key.samples;
     for(size_t i=0;i<4;++i){fixed.colorAttachments[i].pixelFormat=key.formats[i];
       fixed.colorAttachments[i].writeMask=(key.colors&(1u<<i)) ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;}
     fixed.depthAttachmentPixelFormat=key.formats[4];fixed.stencilAttachmentPixelFormat=key.formats[5];
@@ -362,6 +369,12 @@ std::shared_ptr<const Pipeline> Renderer::MakeDepthVariant(const Pipeline& base,
   result->depth_stencil=impl_->DepthState(depth);
   if(!result->depth_stencil){error="Metal depth state creation failed";return {};}
   error.clear();return result;
+}
+void Renderer::ConfigureRectClearLibrary(const std::string& directory) {
+  if(!Ready()||directory.empty()||impl_->rect_clear_library)return;
+  const auto path=std::filesystem::path(directory)/(std::string(kRectClearLibraryName)+".metallib");
+  NSURL* url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+  impl_->rect_clear_library=[Device() newLibraryWithURL:url error:nil];
 }
 void Renderer::ConfigurePipelineArchive(const std::string& path) {
   if(!Ready()||path.empty()||impl_->archive)return;

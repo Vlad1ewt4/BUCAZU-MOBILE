@@ -130,6 +130,8 @@ jobs:
             out/direct-metal/host-corpus \
             out/direct-metal/ios/Host --platform ios
 
+          test -s out/direct-metal/ios/Host/rectangular_clear.metallib
+
       - name: Build iPhone IPA
         run: |
           export THEFT4_METAL_LIBRARIES="$PWD/out/direct-metal/ios"

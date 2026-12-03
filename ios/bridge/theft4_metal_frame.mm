@@ -132,8 +132,12 @@ struct FrameAdapter::Impl {
     }
     auto& entry=it->second;
     if(entry.external)return entry.texture;
-    if(auto found=entry.views.find(view);found!=entry.views.end())return found->second;
     if(entry.descriptor.samples>1)return entry.texture;
+    // A complete single-level 2D attachment already has the exact format,
+    // dimensions and layer selection of its would-be view.
+    if(entry.descriptor.kind==render::ImageKind::Texture2D&&entry.descriptor.levels==1&&
+       view.level==0&&view.slice==0)return entry.texture;
+    if(auto found=entry.views.find(view);found!=entry.views.end())return found->second;
     // Select the exact mip and layer for both attachment and sampled aliases.
     // The resulting 2D view exposes the correct dimensions to draw admission.
     auto texture=[entry.texture newTextureViewWithPixelFormat:entry.texture.pixelFormat
@@ -187,10 +191,15 @@ struct FrameAdapter::Impl {
       error="Missing retained sampleable Metal allocation";return nil;
     }
     auto& entry=it->second;
-    if(auto found=entry.sampled_ranges.find(view);found!=entry.sampled_ranges.end())return found->second;
-    auto format=PlanAdapter::PixelFormat(view.format==render::Format::Invalid ? entry.descriptor.format : view.format);
-    if(view.aspect==render::Aspect::Stencil&&format==MTLPixelFormatDepth32Float_Stencil8)format=MTLPixelFormatX32_Stencil8;
+    const auto requested_format=view.format==render::Format::Invalid ? entry.descriptor.format : view.format;
     const std::array identity{render::Swizzle::Red,render::Swizzle::Green,render::Swizzle::Blue,render::Swizzle::Alpha};
+    if(entry.descriptor.kind==render::ImageKind::Texture2D&&view.kind==render::ImageKind::Texture2D&&
+       view.level==0&&view.levels==entry.descriptor.levels&&view.slice==0&&view.slices==1&&
+       view.aspect!=render::Aspect::Stencil&&requested_format==entry.descriptor.format&&view.swizzle==identity)
+      return entry.texture;
+    if(auto found=entry.sampled_ranges.find(view);found!=entry.sampled_ranges.end())return found->second;
+    auto format=PlanAdapter::PixelFormat(requested_format);
+    if(view.aspect==render::Aspect::Stencil&&format==MTLPixelFormatDepth32Float_Stencil8)format=MTLPixelFormatX32_Stencil8;
     // Host resolve shaders sample a multisample allocation directly. Preserve
     // its texture type when constructing a ranged or swizzled sampling view.
     const auto texture_type=entry.descriptor.samples>1 ? MTLTextureType2DMultisample : Type(view.kind);
@@ -312,13 +321,17 @@ FrameAdapter::~FrameAdapter()=default;
 void FrameAdapter::ConfigurePipelineCache(const std::string& directory) {
   impl_->pipeline_cache_directory=directory;
   impl_->draws.ConfigurePipelineCache(directory);
-  impl_->renderer.ConfigurePipelineArchive(directory+"/pipelines.metalarc");
 }
 void FrameAdapter::FlushPipelineCache() {
   impl_->draws.FlushPipelineCache();impl_->SaveHostPipelines();impl_->renderer.FlushPipelineArchive();
 }
 bool FrameAdapter::Open(const std::string& libraries,std::string& error){
-  if(!impl_->draws.Open(libraries,error)||!impl_->host.Open(libraries+"/Host",error))return false;
+  const auto host_directory=libraries+"/Host";
+  // Restore recorded clear pipelines using the packaged shader on warm starts.
+  impl_->renderer.ConfigureRectClearLibrary(host_directory);
+  if(!impl_->pipeline_cache_directory.empty())
+    impl_->renderer.ConfigurePipelineArchive(impl_->pipeline_cache_directory+"/pipelines.metalarc");
+  if(!impl_->draws.Open(libraries,error)||!impl_->host.Open(host_directory,error))return false;
   impl_->host_pipelines.clear();impl_->resolve_specializations.clear();
   impl_->stats.host_specializations=impl_->stats.host_specialization_fallbacks=0;
   impl_->RestoreHostPipelines();return true;
