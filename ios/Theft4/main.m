@@ -2159,7 +2159,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     // ceiling, with settings that add render targets, samples, or draws removed.
     if (_bringupOverlay.renderResolution.selectedSegmentIndex > 2)
         _bringupOverlay.renderResolution.selectedSegmentIndex = 2;
-    _bringupOverlay.fsrUpscaling.on = YES;
+    const BOOL preserveFSRChoice = strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "iphone-4gb") == 0;
+    if (!preserveFSRChoice) _bringupOverlay.fsrUpscaling.on = YES;
     if (_shadowQuality.selectedSegmentIndex > 1) _shadowQuality.selectedSegmentIndex = 1;
     _drawDistance.selectedSegmentIndex = 0;
     if (_modelDetail.selectedSegmentIndex > 1) _modelDetail.selectedSegmentIndex = 1;
@@ -2169,7 +2170,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     _motionBlur.on = NO;
     _depthOfField.on = NO;
     _fsrBoost.on = NO;
-    _enhancedOutput.on = YES;
+    _enhancedOutput.on = preserveFSRChoice ? _bringupOverlay.fsrUpscaling.on : YES;
 
     [_bringupOverlay.renderResolution setEnabled:NO forSegmentAtIndex:3];
     [_bringupOverlay.renderResolution setEnabled:NO forSegmentAtIndex:4];
@@ -3116,7 +3117,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                 _bringupOverlay.renderResolution ? _bringupOverlay.renderHeight : 720,
                 _bringupOverlay.renderResolution ? _bringupOverlay.fsrUpscaling.on : _enhancedOutput.on,
                 nativeWidth, nativeHeight,
-                strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "a19") == 0 || _limitedMemoryProfile ||
+                theft4_profile_uses_fixed_1080_output(getenv("THEFT4_DEVICE_PROFILE"),
+                    _bringupOverlay.renderResolution ? _bringupOverlay.fsrUpscaling.on : _enhancedOutput.on) ||
                     (!_bringupOverlay.renderResolution && !_fsrBoost.on),
                 bounds.width > 0 ? safe.left / bounds.width : 0,
                 bounds.height > 0 ? safe.top / bounds.height : 0,
@@ -3125,7 +3127,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         } else if (_bringupOverlay.renderResolution) {
             theft4_metal_set_lab_output(_bringupOverlay.renderHeight,
                 _bringupOverlay.fsrUpscaling.on, nativeWidth, nativeHeight,
-                strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "a19") == 0 || _limitedMemoryProfile);
+                theft4_profile_uses_fixed_1080_output(getenv("THEFT4_DEVICE_PROFILE"),
+                    _bringupOverlay.fsrUpscaling.on));
         } else {
             theft4_metal_set_output_mode(
                 _fsrBoost.on ? THEFT4_OUTPUT_FSR_BOOST :

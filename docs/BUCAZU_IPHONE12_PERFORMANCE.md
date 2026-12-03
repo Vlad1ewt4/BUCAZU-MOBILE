@@ -35,9 +35,11 @@ presentation is the bottleneck behind the reported 4 FPS dips.
 
 The candidate adds the 3–under-5 GiB phone memory band as `iphone-4gb` and shares
 one limited-memory predicate between UI and launch. It reuses the existing
-6 GiB policy: scene choices up to 900p, fixed 1080p output in 16:9, original
+6 GiB quality limits: scene choices up to 900p, fixed 1080p output in 16:9 with FSR on, original
 shadows, optimized distance, original-or-lower model detail, and no optional
-reflections, AA, anisotropy, motion blur or depth of field. FSR is enabled.
+reflections, AA, anisotropy, motion blur or depth of field. Unlike the existing
+6 GiB profile, the 4 GiB profile preserves the FSR switch: **Off** retains output
+at the selected scene size, avoiding an extra upscale for FRAME SPEED users.
 These are explicit quality restrictions, including changes to persisted settings.
 With Native Aspect Ratio enabled, extents expand to the screen shape; 1920x1080
 is not a promise for that mode. The default 16:9 mode is the controlled comparison.
@@ -83,7 +85,8 @@ Local checks on 2026-12-03 passed: the changed device-profile contract, centered
 16:9 resolution/FSR contract, and 240 native-aspect cases plus framing/UI/depth
 contracts. The profile header is valid C11 for its Objective-C consumers. A
 separate baseline/candidate probe reproduces `generic` on the preserved header
-and `iphone-4gb` on the candidate. These host checks do not compile UIKit/Metal
+and `iphone-4gb` on the candidate. The profile contract also verifies FSR-off
+output at 540p/720p/900p without silently enabling upscaling. These host checks do not compile UIKit/Metal
 or replace the pending iPhoneOS Actions build and physical-device test.
 
 The iOS workflow remains manually dispatched. Run it from the candidate branch

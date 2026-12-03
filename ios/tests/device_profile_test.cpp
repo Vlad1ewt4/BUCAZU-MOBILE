@@ -36,6 +36,21 @@ int main() {
     assert(!theft4_is_limited_memory_profile("generic"));
     assert(!theft4_is_limited_memory_profile("a19"));
     assert(!theft4_is_limited_memory_profile(nullptr));
+    assert(theft4_profile_uses_fixed_1080_output("iphone-4gb", true));
+    assert(!theft4_profile_uses_fixed_1080_output("iphone-4gb", false));
+    assert(theft4_profile_uses_fixed_1080_output("iphone-6gb", false));
+    assert(theft4_profile_uses_fixed_1080_output("legacy-ipad", false));
+    assert(theft4_profile_uses_fixed_1080_output("a19", false));
+    assert(!theft4_profile_uses_fixed_1080_output("generic", true));
+    assert(!theft4_profile_uses_fixed_1080_output(nullptr, true));
+    for (uint32_t height = 540; height <= 900; height += 180) {
+        const bool capped = theft4_profile_uses_fixed_1080_output("iphone-4gb", false);
+        const auto output = capped
+            ? theft4_output_policy_for_fixed_1080_lab_selected_aspect(height, false, 2080, 1170)
+            : theft4_output_policy_for_lab(height, false, 2080, 1170);
+        assert(!output.fsr1 && output.render_height == height);
+        assert(output.output_height == height && output.output_width == height * 16 / 9);
+    }
     // iPhone 12's 16:9 fit is 2080x1170. At the same 540p scene setting,
     // selecting the limited-memory policy must bound output at 1920x1080.
     const auto original = theft4_output_policy_for_lab(540, true, 2080, 1170);

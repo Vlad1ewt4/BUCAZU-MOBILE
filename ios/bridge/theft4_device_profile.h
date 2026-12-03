@@ -38,6 +38,16 @@ static inline bool theft4_is_limited_memory_profile(const char *profile) {
                        strcmp(profile, "legacy-ipad") == 0);
 }
 
+// Existing 6 GiB/iPad/A19 output policy is retained. The new 4 GiB profile
+// must not turn an FSR-off Frame Speed choice into an extra upscale pass.
+static inline bool theft4_profile_uses_fixed_1080_output(const char *profile,
+                                                       bool fsr_enabled) {
+    if (!profile) return false;
+    if (strcmp(profile, "iphone-4gb") == 0) return fsr_enabled;
+    return strcmp(profile, "a19") == 0 ||
+           theft4_is_limited_memory_profile(profile);
+}
+
 static inline const char *theft4_device_profile_name(
     bool is_ipad, uint64_t physical_memory_bytes, bool is_a19_iphone) {
     if (theft4_is_4gb_iphone(is_ipad, physical_memory_bytes))

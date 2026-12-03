@@ -281,7 +281,9 @@ static UISegmentedControl *ChoiceControl(NSArray<NSString *> *items, NSString *i
         [graphicsRows addObjectsFromArray:@[
             [self choice:@"INTERNAL RESOLUTION" detail:@"By default, choices use centered 16:9. The Native Aspect Ratio mod expands the scene to your screen shape. Native uses physical pixels and disables FSR." control:_renderResolution],
             [self setting:@"FSR UPSCALING" detail:
-                (strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "a19") == 0 ||
+                (strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "iphone-4gb") == 0
+                    ? @"FSR 1 uses a 1080p output budget. Off keeps output at the selected scene resolution. Changes apply on the next game launch."
+                    : strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "a19") == 0 ||
                  theft4_is_limited_memory_profile(getenv("THEFT4_DEVICE_PROFILE"))
                     ? @"This device uses a fixed 1080p output budget. Lower internal resolutions use FSR 1; changes apply on the next game launch."
                     : @"Independent of internal resolution. Off bypasses FSR 1 while keeping the selected scene resolution.")
@@ -865,8 +867,8 @@ static UISegmentedControl *ChoiceControl(NSArray<NSString *> *items, NSString *i
         if (native) _fsrUpscaling.on = NO;
         UIScreen *screen = self.window.screen ?: UIScreen.mainScreen;
         const char *deviceProfile = getenv("THEFT4_DEVICE_PROFILE") ?: "";
-        const BOOL fixed1080Output = strcmp(deviceProfile, "a19") == 0 ||
-            theft4_is_limited_memory_profile(deviceProfile);
+        const BOOL fixed1080Output = theft4_profile_uses_fixed_1080_output(
+            deviceProfile, _fsrUpscaling.on);
         const uint32_t fullWidth = (uint32_t)floor(self.bounds.size.width * screen.nativeScale);
         const uint32_t fullHeight = (uint32_t)floor(self.bounds.size.height * screen.nativeScale);
         uint32_t units = MIN(fullWidth / 16, fullHeight / 9);
