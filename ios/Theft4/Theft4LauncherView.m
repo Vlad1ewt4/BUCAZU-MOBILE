@@ -4,6 +4,7 @@
 #endif
 #import "Theft4CityView.h"
 #include "theft4_output_policy.h"
+#include "theft4_device_profile.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -281,8 +282,7 @@ static UISegmentedControl *ChoiceControl(NSArray<NSString *> *items, NSString *i
             [self choice:@"INTERNAL RESOLUTION" detail:@"By default, choices use centered 16:9. The Native Aspect Ratio mod expands the scene to your screen shape. Native uses physical pixels and disables FSR." control:_renderResolution],
             [self setting:@"FSR UPSCALING" detail:
                 (strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "a19") == 0 ||
-                 strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "iphone-6gb") == 0 ||
-                 strcmp(getenv("THEFT4_DEVICE_PROFILE") ?: "", "legacy-ipad") == 0
+                 theft4_is_limited_memory_profile(getenv("THEFT4_DEVICE_PROFILE"))
                     ? @"This device uses a fixed 1080p output budget. Lower internal resolutions use FSR 1; changes apply on the next game launch."
                     : @"Independent of internal resolution. Off bypasses FSR 1 while keeping the selected scene resolution.")
                 toggle:_fsrUpscaling],
@@ -866,8 +866,7 @@ static UISegmentedControl *ChoiceControl(NSArray<NSString *> *items, NSString *i
         UIScreen *screen = self.window.screen ?: UIScreen.mainScreen;
         const char *deviceProfile = getenv("THEFT4_DEVICE_PROFILE") ?: "";
         const BOOL fixed1080Output = strcmp(deviceProfile, "a19") == 0 ||
-            strcmp(deviceProfile, "iphone-6gb") == 0 ||
-            strcmp(deviceProfile, "legacy-ipad") == 0;
+            theft4_is_limited_memory_profile(deviceProfile);
         const uint32_t fullWidth = (uint32_t)floor(self.bounds.size.width * screen.nativeScale);
         const uint32_t fullHeight = (uint32_t)floor(self.bounds.size.height * screen.nativeScale);
         uint32_t units = MIN(fullWidth / 16, fullHeight / 9);

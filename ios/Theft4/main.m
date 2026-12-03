@@ -727,7 +727,7 @@ static void bootEvent(void *context, const char *event) {
     self.controllerUserInteractionEnabled = YES;
     _legacyIPadProfile = configureDeviceProfile();
     const char *deviceProfile = getenv("THEFT4_DEVICE_PROFILE") ?: "";
-    _limitedMemoryProfile = strcmp(deviceProfile, "iphone-6gb") == 0 || strcmp(deviceProfile, "legacy-ipad") == 0;
+    _limitedMemoryProfile = theft4_is_limited_memory_profile(deviceProfile);
     [self migratePerformanceOverlayDefaults];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         @"Theft4ShowCPUUsage": @NO,
@@ -2227,6 +2227,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     BOOL performanceCapture = _performanceCapture.on;
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"unknown";
     NSString *build = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"unknown";
+    NSString *sourceRevision = NSBundle.mainBundle.infoDictionary[@"Theft4SourceRevision"] ?: @"unknown";
     NSString *systemVersion = UIDevice.currentDevice.systemVersion ?: @"unknown";
     NSString *deviceName = UIDevice.currentDevice.model ?: @"unknown";
     uint64_t physicalMemory = NSProcessInfo.processInfo.physicalMemory;
@@ -2281,6 +2282,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
             @"Theft4 performance capture export\n"
              "Generated: %@\n"
              "App: %@ %@ (%@)\n"
+             "Source revision: %@\n"
              "Bundle: %@\n"
              "Device: %@ / %@\n"
              "iOS/iPadOS: %@\n"
@@ -2294,7 +2296,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
              "Motion blur: %@\n"
              "Depth of field: %@\n"
              "This is a bounded text bundle. Native performance CSV/JSON artifacts are included below when available.\n",
-            [NSDate date], Theft4DisplayName(), version, build,
+            [NSDate date], Theft4DisplayName(), version, build, sourceRevision,
             NSBundle.mainBundle.bundleIdentifier ?: @"unknown", deviceName, machine,
             systemVersion, (unsigned long long)(physicalMemory >> 20), profile,
             performanceCapture ? @"ON" : @"OFF", showFPS ? @"ON" : @"OFF",

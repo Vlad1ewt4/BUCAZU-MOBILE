@@ -40,6 +40,11 @@ jobs:
           python3 tools/setup_repo.py
           python3 tools/setup_repo.py --check
 
+      - name: Verify iPhone memory and output policy
+        run: |
+          c++ -std=c++17 -O2 -Iios/bridge ios/tests/device_profile_test.cpp -o "$RUNNER_TEMP/device-profile-test"
+          "$RUNNER_TEMP/device-profile-test"
+
       - name: Download compatible XeniOS
         run: |
           git clone --no-checkout \
@@ -129,9 +134,17 @@ jobs:
 
           ./tools/build_ios_release.sh
 
+      - name: Record candidate identity and checksums
+        run: |
+          git rev-parse HEAD > dist/SOURCE_REVISION.txt
+          (cd dist && shasum -a 256 *.ipa > SHA256SUMS)
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: BUCAZU-iOS-Build
-          path: dist/*.ipa
+          path: |
+            dist/*.ipa
+            dist/SHA256SUMS
+            dist/SOURCE_REVISION.txt
           if-no-files-found: error
