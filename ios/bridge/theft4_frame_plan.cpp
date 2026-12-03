@@ -9,8 +9,12 @@
 
 namespace theft4::render {
 namespace {
+const Surface* LookupSurface(const FramePlan& f,const FrameSurfaceIndex* index,SurfaceKey key) {
+  return index?index->Find(key):FindSurface(f,key);
+}
 template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& pending,
-    std::span<const uint8_t> overwritten_loads,std::vector<uint8_t>& masks) {
+    std::span<const uint8_t> overwritten_loads,std::vector<uint8_t>& masks,
+    const FrameSurfaceIndex* index=nullptr) {
   masks.assign(f.commands.size(),0);
   const auto read=[&](const SampledSurfaceView& view){
     auto found=pending.find(view.surface);if(found==pending.end())return;
@@ -25,7 +29,7 @@ template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& 
     if(const auto* copy=std::get_if<ImageCopy>(&f.commands[n])){
       read(copy->source);
       if(copy->combined_depth_stencil){auto source=copy->source;source.aspect=Aspect::Stencil;read(source);}
-      const auto* target=FindSurface(f,copy->destination.surface);
+      const auto* target=LookupSurface(f,index,copy->destination.surface);
       const bool full=target&&copy->destination_origin==std::array<uint32_t,2>{0,0}&&
         copy->extent==std::array<uint32_t,2>{std::max(1u,target->width>>copy->destination.level),std::max(1u,target->height>>copy->destination.level)};
       if(full)overwrite(copy->destination);else read(copy->destination);
@@ -107,11 +111,12 @@ bool DeadClearPass(const Pass& pass,uint8_t dead_stores) {
   return dead(pass.depth,4)&&dead(pass.stencil,5)&&attachment;
 }
 namespace {
-bool FullHostColorOverwrite(const FramePlan& f,const Pass& pass,const HostDraw& host) {
+bool FullHostColorOverwrite(const FramePlan& f,const Pass& pass,const HostDraw& host,
+                            const FrameSurfaceIndex* index) {
   if(!pass.colors[0]||pass.depth||pass.stencil||host.pipeline.depth_test||host.pipeline.stencil_test||
      host.pipeline.blends[0].enabled||host.pipeline.blends[0].write_mask!=15)return false;
   for(size_t i=1;i<4;++i)if(pass.colors[i])return false;
-  const auto* target=FindSurface(f,pass.colors[0]->view.surface);if(!target)return false;
+  const auto* target=LookupSurface(f,index,pass.colors[0]->view.surface);if(!target)return false;
   if(!target->samples||target->samples>8||host.pipeline.samples!=target->samples||
      (host.pipeline.sample_mask&((1u<<target->samples)-1))!=((1u<<target->samples)-1))return false;
   const auto w=std::max(1u,target->width>>pass.colors[0]->view.level),h=std::max(1u,target->height>>pass.colors[0]->view.level);
@@ -126,28 +131,32 @@ bool FullHostColorOverwrite(const FramePlan& f,const Pass& pass,const HostDraw& 
   }
 }
 }
-static void AttachmentLoads(const FramePlan& f,std::vector<uint8_t>& masks) {
+static void AttachmentLoads(const FramePlan& f,std::vector<uint8_t>& masks,
+                            const FrameSurfaceIndex* index=nullptr) {
   masks.assign(f.commands.size(),0);
   for(size_t i=0;i<f.commands.size();++i)if(const auto* pass=std::get_if<Pass>(&f.commands[i]))
     if(!pass->commands.empty())if(const auto* host=GetHostDraw(pass->commands.front()))
-      if(FullHostColorOverwrite(f,*pass,*host)&&pass->colors[0]->load!=Load::Discard)masks[i]=1;
+      if(FullHostColorOverwrite(f,*pass,*host,index)&&pass->colors[0]->load!=Load::Discard)masks[i]=1;
 }
 std::vector<uint8_t> RedundantAttachmentLoads(const FramePlan& f) {
   std::vector<uint8_t> masks;AttachmentLoads(f,masks);return masks;
 }
-void AnalyzeFrameAttachments(const FramePlan& f,FrameAttachmentAnalysis& scratch) {
-  AttachmentLoads(f,scratch.redundant_loads);
+void AnalyzeFrameAttachments(const FramePlan& f,FrameAttachmentAnalysis& scratch,
+                             const FrameSurfaceIndex* index) {
+  AttachmentLoads(f,scratch.redundant_loads,index);
   AttachmentNodeResource nodes{scratch.arena.get(),scratch.kArenaBytes};
   std::pmr::map<SurfaceKey,std::pmr::map<SurfaceView,PendingAttachment>> pending{&nodes};
-  AttachmentStores(f,pending,scratch.redundant_loads,scratch.dead_stores);
+  AttachmentStores(f,pending,scratch.redundant_loads,scratch.dead_stores,index);
 }
-std::optional<ImageCopy> IdentityResolveCopy(const FramePlan& f,const Pass& pass) {
+std::optional<ImageCopy> IdentityResolveCopy(const FramePlan& f,const Pass& pass,
+                                             const FrameSurfaceIndex* index) {
   if(pass.commands.size()!=1)return {};
   const auto* host=GetHostDraw(pass.commands[0]);
-  if(!host||host->program!=HostProgram::Resolve||!FullHostColorOverwrite(f,pass,*host)||pass.colors[0]->resolve||
+  if(!host||host->program!=HostProgram::Resolve||!FullHostColorOverwrite(f,pass,*host,index)||pass.colors[0]->resolve||
      pass.colors[0]->store!=Store::Store||!host->fetches[0].produced)return {};
   const auto& input=*host->fetches[0].produced;const auto& output=pass.colors[0]->view;
-  const auto* source=FindSurface(f,input.surface);const auto* target=FindSurface(f,output.surface);
+  const auto* source=LookupSurface(f,index,input.surface);
+  const auto* target=LookupSurface(f,index,output.surface);
   const std::array identity{Swizzle::Red,Swizzle::Green,Swizzle::Blue,Swizzle::Alpha};
   if(!source||!target||source->samples!=1||target->samples!=1||input.surface==output.surface||
      input.aspect!=Aspect::Color||input.kind!=ImageKind::Texture2D||input.levels!=1||input.slices!=1||input.swizzle!=identity||
@@ -249,6 +258,24 @@ const Surface* FindSurface(const FramePlan& f,SurfaceKey key) {
   for(const auto& s:f.surfaces)if(s&&s->key==key)return s.get();
   return nullptr;
 }
+bool FrameSurfaceIndex::Build(const FramePlan& frame) {
+  Clear();
+  surfaces_.reserve(frame.surfaces.size());
+  for(const auto& surface:frame.surfaces) {
+    if(!surface) { Clear(); return false; }
+    surfaces_.push_back(surface.get());
+  }
+  std::ranges::sort(surfaces_,{},&Surface::key);
+  if(std::ranges::adjacent_find(surfaces_,{},&Surface::key)!=surfaces_.end()) {
+    Clear();
+    return false;
+  }
+  return true;
+}
+const Surface* FrameSurfaceIndex::Find(SurfaceKey key) const {
+  const auto found=std::ranges::lower_bound(surfaces_,key,{},&Surface::key);
+  return found!=surfaces_.end()&&(*found)->key==key?*found:nullptr;
+}
 uint32_t SurfaceSlices(const Surface& s) {
   return s.kind==ImageKind::TextureCube||s.kind==ImageKind::TextureCubeArray ? s.layers*6 : s.layers;
 }
@@ -326,10 +353,9 @@ bool SameStorage(const SurfaceView& a,const SurfaceView& b) {
 }
 static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
                    SurfaceContents& final,std::string& error,IndexRangeCache* indices,
-                   DrawVertexRanges* validated_draws) {
+                   DrawVertexRanges* validated_draws,FrameSurfaceIndex& declarations) {
   if(!f.sequence||f.surfaces.size()>4096||f.commands.empty()||f.commands.size()>4096)
     return Reject(error,"Invalid ordered frame size or sequence");
-  std::map<SurfaceKey,const Surface*> declarations;
   uint64_t subresources=0;
   for(const auto& s:f.surfaces) {
     if(!s||!s->key.id||!s->key.generation||!s->width||!s->height||s->width>16384||s->height>16384||
@@ -340,14 +366,14 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
        ((s->kind==ImageKind::Texture2D||s->kind==ImageKind::TextureCube)&&s->layers!=1)||
        ((s->kind==ImageKind::TextureCube||s->kind==ImageKind::TextureCubeArray)&&s->width!=s->height)||
        SurfaceSlices(*s)>2048||(!SupportsAspect(s->format,Aspect::Color)&&
-       !SupportsAspect(s->format,Aspect::Depth)&&!SupportsAspect(s->format,Aspect::Stencil))||
-       !declarations.emplace(s->key,s.get()).second)
+       !SupportsAspect(s->format,Aspect::Depth)&&!SupportsAspect(s->format,Aspect::Stencil)))
       return Reject(error,"Invalid or duplicate frame surface generation");
     subresources+=uint64_t(SurfaceSlices(*s))*s->levels;
   }
+  if(!declarations.Build(f))return Reject(error,"Invalid or duplicate frame surface generation");
   if(subresources>32768)return Reject(error,"Ordered frame subresource budget exceeded");
   const auto find=[&](SurfaceKey key)->const Surface* {
-    const auto i=declarations.find(key);return i==declarations.end()?nullptr:i->second;
+    return declarations.Find(key);
   };
   const auto view_valid=[&](const SurfaceView& v){return View(find(v.surface),v);};
   const auto sampled_valid=[&](const SampledSurfaceView& v,std::string& e,bool ms=false) {
@@ -580,7 +606,8 @@ bool ValidateFrame(const FramePlan& f,const SurfaceContents& initial,
                    SurfaceContents& final,std::string& error,IndexRangeCache* indices,
                    DrawVertexRanges* validated_draws) {
   DrawVertexRanges ranges;
-  if(!ValidateFrameImpl(f,initial,final,error,indices,validated_draws?&ranges:nullptr))return false;
+  FrameSurfaceIndex declarations;
+  if(!ValidateFrameImpl(f,initial,final,error,indices,validated_draws?&ranges:nullptr,declarations))return false;
   if(validated_draws)*validated_draws=std::move(ranges);
   return true;
 }
@@ -588,7 +615,7 @@ bool ValidateFrame(const FramePlan& f,const SurfaceContents& initial,
                    SurfaceContents& final,std::string& error,IndexRangeCache* indices,
                    FrameValidationScratch& scratch) {
   scratch.Clear();
-  if(!ValidateFrameImpl(f,initial,final,error,indices,&scratch.draw_ranges)) {
+  if(!ValidateFrameImpl(f,initial,final,error,indices,&scratch.draw_ranges,scratch.surfaces)) {
     scratch.Clear();return false;
   }
   return true;

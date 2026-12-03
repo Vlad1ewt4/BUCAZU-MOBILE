@@ -496,6 +496,9 @@ static BOOL Theft4InstallSaveExport(NSURL *selected, NSURL *support, NSURL *docu
     dispatch_queue_t _publicationCaptureQueue;
     NSURL *_publicationCaptureURL;
     uint64_t _publicationCaptureCursor; // accessed only on _publicationCaptureQueue
+    NSMutableString *_thermalCaptureRows; // export queue owns this after start
+    NSInteger _lastCaptureThermalState;
+    NSInteger _lastCaptureLowPower;
     BOOL _publicationCaptureActive;
     BOOL _publicationCaptureWriteFailed;
     BOOL _publicationCaptureStartedForNativeProfile;
@@ -608,6 +611,7 @@ static BOOL Theft4InstallSaveExport(NSURL *selected, NSURL *support, NSURL *docu
 - (BOOL)beginPublicationCapture;
 - (void)drainPublicationCapture;
 - (void)collectRuntimeCallers;
+- (void)collectThermalContext;
 - (void)collectFrameScheduling;
 - (void)flushFrameScheduling;
 - (void)flushRuntimeCallers;
@@ -2739,8 +2743,21 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     }
 }
 
-// Runs only on the capture export queue, at most once per second. This is
-// sampled wall time (including descheduling), not CPU time or a full stack trace.
+// Record only transitions on the export queue, then write them with the
+// capture. This keeps filesystem work out of the gameplay sampling loop.
+- (void)collectThermalContext {
+    NSProcessInfo *process = NSProcessInfo.processInfo;
+    const NSInteger thermal = process.thermalState;
+    const NSInteger lowPower = process.lowPowerModeEnabled;
+    if (thermal == _lastCaptureThermalState && lowPower == _lastCaptureLowPower) return;
+    _lastCaptureThermalState = thermal;
+    _lastCaptureLowPower = lowPower;
+    [_thermalCaptureRows appendFormat:@"thermal,,%llu,,state=%ld low_power=%ld\n",
+        (unsigned long long)(CACurrentMediaTime() * 1e9), (long)thermal, (long)lowPower];
+}
+
+// Runs on the export queue. Samples include descheduling, so these are wall
+// durations rather than CPU time or a full stack trace.
 - (void)collectRuntimeCallers {
     [self collectFrameScheduling];
     if (_runtimeCallerFull || !_runtimeCallerRows) return;
@@ -2803,8 +2820,10 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (!_publicationCaptureActive || !_publicationCaptureQueue) return;
     dispatch_async(_publicationCaptureQueue, ^{
         [self flushRuntimeCallers];
+        [self collectThermalContext];
         theft4_publication_sample samples[256];
-        NSMutableString *text = [NSMutableString new];
+        NSMutableString *text = [_thermalCaptureRows mutableCopy];
+        [_thermalCaptureRows setString:@""];
         uint64_t lost = 0;
         uint64_t lostTotal = 0;
         for (unsigned batch = 0; batch < 64; ++batch) {
@@ -2874,7 +2893,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     _publicationCaptureURL = [directory URLByAppendingPathComponent:
         [NSString stringWithFormat:@"publication-trace-%@-%@.csv", [formatter stringFromDate:NSDate.date],
             [NSUUID.UUID.UUIDString substringToIndex:8]]];
-    NSString *header = [NSString stringWithFormat:@"# build%@: runtime_wait_fixes=%d; direct_guest_clock=%d; publication timestamps, not scanout or GPU durations\nkind,frame,monotonic_ns,lost_count,note\nstatus,,,,collecting\n", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"], THEFT4_DEFAULT_RUNTIME_WAIT_FIXES, THEFT4_DEFAULT_DIRECT_GUEST_CLOCK];
+    NSString *header = [NSString stringWithFormat:@"# build%@: runtime_wait_fixes=%d; direct_guest_clock=%d; publication timestamps, not scanout or GPU durations; thermal state 0=nominal 1=fair 2=serious 3=critical, sampled every second\nkind,frame,monotonic_ns,lost_count,note\nstatus,,,,collecting\n", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"], THEFT4_DEFAULT_RUNTIME_WAIT_FIXES, THEFT4_DEFAULT_DIRECT_GUEST_CLOCK];
     header = [header stringByAppendingFormat:@"marker,,%llu,,%@\n",
         (unsigned long long)(CACurrentMediaTime() * 1e9), Theft4PerformanceProfileFields()];
     if (![header writeToURL:_publicationCaptureURL atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
@@ -2919,13 +2938,19 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     }
     _schedulingRows = [NSMutableString new];
     _runtimeCallerRows = [NSMutableString new];
+    _thermalCaptureRows = [NSMutableString new];
+    _lastCaptureThermalState = -1;
+    _lastCaptureLowPower = -1;
     _lightCaptureCursor = rex_gta4_light_capture_start();
     _publicationCaptureQueue = dispatch_queue_create("theft4.publication-capture",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     _runtimeCallerTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _publicationCaptureQueue);
     dispatch_source_set_timer(_runtimeCallerTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 5);
     __weak typeof(self) weakSelf = self;
-    dispatch_source_set_event_handler(_runtimeCallerTimer, ^{ [weakSelf collectRuntimeCallers]; });
+    dispatch_source_set_event_handler(_runtimeCallerTimer, ^{
+        [weakSelf collectThermalContext];
+        [weakSelf collectRuntimeCallers];
+    });
     rex_frame_scheduling_capture(1);
     rex_runtime_callers_enable(1);
     dispatch_resume(_runtimeCallerTimer);

@@ -386,7 +386,8 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   theft4::StorageCleanup upload_views{[&]{impl_->draws.EndUploadBatch();}};
   if(!render::ValidateFrame(*plan,impl_->contents,final,error,&impl_->draws.IndexRanges(),impl_->admission))return {};
   const auto& draw_ranges=impl_->admission.draw_ranges;
-  render::AnalyzeFrameAttachments(*plan,impl_->attachments);
+  const auto& surface_index=impl_->admission.surfaces;
+  render::AnalyzeFrameAttachments(*plan,impl_->attachments,&surface_index);
   const auto& dead_stores=impl_->attachments.dead_stores;
   const auto& redundant_loads=impl_->attachments.redundant_loads;
   uint64_t avoided_stores=0,avoided_loads=0,native_copies=0,render_passes=0,image_copies=0,avoided_clear_passes=0;
@@ -408,7 +409,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
       const auto* pass=std::get_if<render::Pass>(&command);if(!pass)continue;
       const auto profile=profile_index++;
       if(render::DeadClearPass(*pass,dead))continue;
-      const auto copy=render::IdentityResolveCopy(*plan,*pass);
+      const auto copy=render::IdentityResolveCopy(*plan,*pass,&surface_index);
       if(copy&&(!drawable||copy->destination.surface!=target))continue;
       mapping.push_back(profile);
     }
@@ -444,7 +445,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
       if constexpr(Diagnostics){++avoided_clear_passes;avoided_stores+=std::popcount(dead);}
       continue;
     }
-    if(const auto copy=render::IdentityResolveCopy(*plan,pass);copy&&(!drawable||copy->destination.surface!=target)) {
+    if(const auto copy=render::IdentityResolveCopy(*plan,pass,&surface_index);copy&&(!drawable||copy->destination.surface!=target)) {
       auto source=impl_->View(copy->source,error),destination=impl_->View(copy->destination,error);
       if(!source||!destination)return {};
       if constexpr(Diagnostics){++native_copies;++image_copies;}

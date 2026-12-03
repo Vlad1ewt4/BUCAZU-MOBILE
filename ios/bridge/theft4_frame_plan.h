@@ -165,6 +165,17 @@ struct FramePlan {
   std::vector<FrameCommand> commands;
   std::optional<SurfaceView> output;
 };
+// A reusable index for the immutable plan being admitted. Entries borrow the
+// plan's declarations and must be cleared before that plan is released.
+class FrameSurfaceIndex {
+ public:
+  bool Build(const FramePlan&);
+  const Surface* Find(SurfaceKey) const;
+  void Clear(){surfaces_.clear();}
+
+ private:
+  std::vector<const Surface*> surfaces_;
+};
 // Join consecutive draws only when their attachment storage is unchanged and
 // the new pass simply loads the previous stores. Explicit full clear-only
 // initializations can fold into that pass's load actions when their attachment
@@ -194,10 +205,12 @@ struct FrameAttachmentAnalysis {
   std::vector<uint8_t> dead_stores,redundant_loads;
   std::unique_ptr<std::byte[]> arena=std::make_unique<std::byte[]>(kArenaBytes);
 };
-void AnalyzeFrameAttachments(const FramePlan&,FrameAttachmentAnalysis&);
+void AnalyzeFrameAttachments(const FramePlan&,FrameAttachmentAnalysis&,
+                             const FrameSurfaceIndex* index=nullptr);
 // Exact, unscaled linear UNORM materialization can use a native image copy.
 // All conversions, sample mappings, HDR and partial coverage stay shaders.
-std::optional<ImageCopy> IdentityResolveCopy(const FramePlan&,const Pass&);
+std::optional<ImageCopy> IdentityResolveCopy(const FramePlan&,const Pass&,
+                                             const FrameSurfaceIndex* index=nullptr);
 using SurfaceContents=std::set<SurfaceView>;
 const Surface* FindSurface(const FramePlan&,SurfaceKey);
 uint32_t SurfaceSlices(const Surface&);
@@ -209,7 +222,8 @@ struct DrawVertexRange {const Capture* capture=nullptr;uint64_t maximum_vertex=0
 using DrawVertexRanges=std::vector<DrawVertexRange>;
 struct FrameValidationScratch {
   DrawVertexRanges draw_ranges;
-  void Clear(){draw_ranges.clear();}
+  FrameSurfaceIndex surfaces;
+  void Clear(){draw_ranges.clear();surfaces.Clear();}
 };
 // Admission is transactional. Reads/loads of discarded or undefined content,
 // render/sample feedback, mismatched resolves and incompatible draw targets
