@@ -375,25 +375,24 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
   const auto find=[&](SurfaceKey key)->const Surface* {
     return declarations.Find(key);
   };
-  const auto view_valid=[&](const SurfaceView& v){return View(find(v.surface),v);};
   const auto sampled_valid=[&](const SampledSurfaceView& v,std::string& e,bool ms=false) {
     return ValidateSampledViewOf(find(v.surface),v,e,ms);
   };
   SurfaceContents contents;
   DrawResourceValidationCache resources;
-  for(const auto& v:initial)if(find(v.surface)) {
-    if(!view_valid(v))return Reject(error,"Initial frame content has an invalid view");
+  for(const auto& v:initial)if(const auto* surface=find(v.surface)) {
+    if(!View(surface,v))return Reject(error,"Initial frame content has an invalid view");
     contents.insert(v);
   }
   size_t draw_count=0;
   for(const auto& command:f.commands) {
     if(const auto* copy=std::get_if<ImageCopy>(&command)) {
-      if(!view_valid(copy->source)||!view_valid(copy->destination)||
+      const auto* src=find(copy->source.surface);
+      const auto* dst=find(copy->destination.surface);
+      if(!View(src,copy->source)||!View(dst,copy->destination)||
          !contents.contains(copy->source)||SameStorage(copy->source,copy->destination)||
          copy->source.aspect!=copy->destination.aspect)
         return Reject(error,"Image copy has an undefined source or aliased destination");
-      const auto* src=find(copy->source.surface);
-      const auto* dst=find(copy->destination.surface);
       const bool combined=src->format==Format::Depth32FloatStencil8;
       if(src->format!=dst->format||src->samples!=1||dst->samples!=1||
          combined!=copy->combined_depth_stencil||
@@ -446,13 +445,16 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
     for(const auto& a:pass.colors)if(!role(a,Aspect::Color))return Reject(error,"Invalid color attachment aspect");
     if(!role(pass.depth,Aspect::Depth)||!role(pass.stencil,Aspect::Stencil))
       return Reject(error,"Invalid depth/stencil attachment aspect");
-    for(const auto* a:attachments) {
-      if(!view_valid(a->view)||a->load>=Load::Count||a->store>=Store::Count||
+    std::array<Format,attachment_limit> attachment_formats{};
+    for(size_t i=0;i<attachments.size();++i) {
+      const auto* a=attachments[i];
+      const auto* s=find(a->view.surface);
+      if(!View(s,a->view)||a->load>=Load::Count||a->store>=Store::Count||
          !occupy(a->view)||!std::isfinite(a->clear_depth)||
          a->clear_depth<0||a->clear_depth>1||a->clear_stencil>255)
         return Reject(error,"Invalid ordered frame attachment");
       for(double c:a->clear_color)if(!std::isfinite(c))return Reject(error,"Nonfinite frame clear color");
-      const auto* s=find(a->view.surface);
+      attachment_formats[i]=s->format;
       const auto w=Width(*s,a->view),h=Height(*s,a->view);
       if(!width){width=w;height=h;samples=s->samples;}
       if(width!=w||height!=h||samples!=s->samples)return Reject(error,"Ordered pass attachment dimensions differ");
@@ -470,23 +472,22 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
            (a->view.aspect==Aspect::Depth&&a->filter==ResolveFilter::Average)||
            (a->view.aspect==Aspect::Stencil&&a->filter!=ResolveFilter::Sample0))
           return Reject(error,"Unsupported ordered attachment resolve filter");
-        if(!view_valid(*a->resolve)||a->resolve->aspect!=a->view.aspect||s->samples==1||
+        const auto* dst=find(a->resolve->surface);
+        if(!View(dst,*a->resolve)||a->resolve->aspect!=a->view.aspect||s->samples==1||
            SameStorage(a->view,*a->resolve)||contains(*a->resolve))
           return Reject(error,"Invalid ordered pass resolve destination");
-        const auto* dst=find(a->resolve->surface);
         if(dst->samples!=1||dst->format!=s->format||Width(*dst,*a->resolve)!=w||Height(*dst,*a->resolve)!=h)
           return Reject(error,"Ordered pass resolve format or extent differs");
         occupy(*a->resolve);writes[write_count++]=*a->resolve;
       }
     }
     std::array<Format,4> color_formats{};
-    for(size_t i=0;i<4;++i)if(pass.colors[i])color_formats[i]=find(pass.colors[i]->view.surface)->format;
-    const auto depth_format=pass.depth?find(pass.depth->view.surface)->format:Format::Invalid;
-    const auto stencil_format=pass.stencil?find(pass.stencil->view.surface)->format:Format::Invalid;
+    size_t color_count=0;
+    for(size_t i=0;i<pass.colors.size();++i)if(pass.colors[i])color_formats[i]=attachment_formats[color_count++];
+    const auto depth_format=pass.depth?attachment_formats[color_count]:Format::Invalid;
+    const auto stencil_format=pass.stencil?attachment_formats[color_count+bool(pass.depth)]:Format::Invalid;
     if(pass.depth&&pass.stencil) {
-      const auto* depth=find(pass.depth->view.surface);
-      const auto* stencil=find(pass.stencil->view.surface);
-      if((depth->format==Format::Depth32FloatStencil8||stencil->format==Format::Depth32FloatStencil8)&&
+      if((depth_format==Format::Depth32FloatStencil8||stencil_format==Format::Depth32FloatStencil8)&&
          !SameStorage(pass.depth->view,pass.stencil->view))
         return Reject(error,"Combined depth/stencil views must share an allocation");
     }
@@ -522,13 +523,9 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
           return Reject(error,"Host utility sample-mask lowering is required");
         for(const auto& stream:p.streams)if(stream!=Stream{})return Reject(error,"Host utility has an unexpected vertex stream");
         for(float value:host->blend_color)if(!std::isfinite(value))return Reject(error,"Nonfinite host blend color");
-        for(size_t i=0;i<4;++i) {
-          const auto format=pass.colors[i] ? find(pass.colors[i]->view.surface)->format : Format::Invalid;
-          if(p.colors[i]!=format)return Reject(error,"Host utility color formats differ from its ordered pass");
-        }
-        const auto depth=pass.depth ? find(pass.depth->view.surface)->format : Format::Invalid;
-        const auto stencil=pass.stencil ? find(pass.stencil->view.surface)->format : Format::Invalid;
-        if(p.depth!=depth||p.stencil!=stencil)return Reject(error,"Host utility depth/stencil differs from its ordered pass");
+        if(p.colors!=color_formats)return Reject(error,"Host utility color formats differ from its ordered pass");
+        if(p.depth!=depth_format||p.stencil!=stencil_format)
+          return Reject(error,"Host utility depth/stencil differs from its ordered pass");
         const auto& info=kHostPrograms[size_t(host->program)];const auto& constants=host->constants;
         if(info.constants&&(!constants.source||!constants.source->generation||constants.offset%16||
            constants.source->value.size()>64*1024*1024||constants.offset>constants.source->value.size()||
@@ -541,16 +538,17 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
             if(input.produced||input.image||input.sampler)return Reject(error,"Host utility has an unexpected texture input");
             continue;
           }
-          if(!input.sampler||!ValidateSampler(*input.sampler,error)||bool(input.produced)==bool(input.image))
+          if(!input.sampler||!resources.CheckSampler(input.sampler,error)||bool(input.produced)==bool(input.image))
             return Reject(error,"Host utility requires one image owner and a valid sampler per input");
           const bool multisampled=info.multisampled&(1u<<slot);
           if(input.image) {
-            if(multisampled||input.image->kind!=ImageKind::Texture2D||!ValidateImage(*input.image,error))
+            if(multisampled||input.image->kind!=ImageKind::Texture2D||!resources.CheckImage(input.image,error))
               return Reject(error,"Host static texture type differs from its ABI");
           }else {
             const auto& view=*input.produced;
-            if(!sampled_valid(view,error,multisampled)||view.kind!=ImageKind::Texture2D||view.levels!=1||view.slices!=1||
-               !SampledViewDefined(view,contents)||(find(view.surface)->samples>1)!=multisampled)
+            const auto* source=find(view.surface);
+            if(!ValidateSampledViewOf(source,view,error,multisampled)||view.kind!=ImageKind::Texture2D||
+               view.levels!=1||view.slices!=1||!SampledViewDefined(view,contents)||(source->samples>1)!=multisampled)
               return Reject(error,"Host utility samples undefined or incorrectly sampled GPU content");
             for(const auto& attachment:std::span(writes.data(),write_count))if(SampledViewContains(view,attachment))
               return Reject(error,"Host utility samples its active attachment");
@@ -596,9 +594,11 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
       if(a->store==Store::Discard||a->store==Store::Resolve)contents.erase(a->view);
     }
   }
-  if(f.output&&(!view_valid(*f.output)||f.output->aspect!=Aspect::Color||
-               find(f.output->surface)->samples!=1||!contents.contains(*f.output)))
-    return Reject(error,"Frame output is unavailable or discarded");
+  if(f.output) {
+    const auto* output=find(f.output->surface);
+    if(!View(output,*f.output)||f.output->aspect!=Aspect::Color||output->samples!=1||!contents.contains(*f.output))
+      return Reject(error,"Frame output is unavailable or discarded");
+  }
   final=std::move(contents);
   error.clear();return true;
 }

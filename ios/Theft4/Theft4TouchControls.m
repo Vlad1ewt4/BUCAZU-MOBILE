@@ -34,9 +34,11 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
     NSMutableArray<UILabel *> *_labels;
     NSMapTable<UITouch *, NSNumber *> *_captures;
     UIView *_stickKnob;
+    UIColor *_idleFill, *_pressedFill;
+    uint32_t _pressedControls;
+    theft4_touch_pad _pad;
     NSTimer *_lookTimer;
     CGPoint _lookDelta;
-    int16_t _lookX, _lookY;
     CFTimeInterval _lastTick;
     CGRect _lastBounds;
     UIEdgeInsets _lastInsets;
@@ -51,24 +53,25 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
         self.accessibilityIdentifier = @"game.touchControls";
         _captures = [NSMapTable strongToStrongObjectsMapTable];
         _labels = [NSMutableArray new];
+        _idleFill = [UIColor colorWithWhite:.08 alpha:.62];
+        _pressedFill = [UIColor colorWithRed:.13 green:.36 blue:.44 alpha:.90];
         for (NSInteger i = 0; i < controlCount; ++i) {
             UILabel *label = [UILabel new];
-            label.text = [NSString stringWithUTF8String:controls[i].label];
+            if (i != 0) label.text = [NSString stringWithUTF8String:controls[i].label];
             label.textAlignment = NSTextAlignmentCenter;
-            label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+            label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
             label.adjustsFontSizeToFitWidth = YES;
             label.textColor = UIColor.whiteColor;
-            label.backgroundColor = [UIColor colorWithWhite:0 alpha:.25];
-            label.layer.borderColor = [UIColor colorWithWhite:1 alpha:.55].CGColor;
-            label.layer.borderWidth = 1.5;
-            label.layer.masksToBounds = YES;
+            label.backgroundColor = _idleFill;
+            label.layer.borderColor = [UIColor colorWithWhite:1 alpha:.5].CGColor;
+            label.layer.borderWidth = 1;
             label.userInteractionEnabled = NO;
             [_labels addObject:label];
             [self addSubview:label];
         }
         _stickKnob = [UIView new];
         _stickKnob.userInteractionEnabled = NO;
-        _stickKnob.backgroundColor = [UIColor colorWithWhite:1 alpha:.25];
+        _stickKnob.backgroundColor = [UIColor colorWithWhite:.84 alpha:.70];
         [self addSubview:_stickKnob];
     }
     return self;
@@ -102,24 +105,31 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
     _active = active;
     self.hidden = !active;
     [self releaseAllTouches];
+}
+
+- (void)stopLookSampling {
     [_lookTimer invalidate];
     _lookTimer = nil;
-    if (active) {
-        _lastTick = CACurrentMediaTime();
-        __weak Theft4TouchControls *weakSelf = self;
-        _lookTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES
-            block:^(NSTimer *timer) { [weakSelf publishTouchState]; }];
-        [NSRunLoop.mainRunLoop addTimer:_lookTimer forMode:NSRunLoopCommonModes];
-    }
+    _lookDelta = CGPointZero;
+    _pad.rx = _pad.ry = 0;
 }
+
+- (void)startLookSampling {
+    if (_lookTimer || CGPointEqualToPoint(_lookDelta, CGPointZero)) return;
+    _lastTick = CACurrentMediaTime();
+    __weak Theft4TouchControls *weakSelf = self;
+    _lookTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES
+        block:^(NSTimer *timer) { [weakSelf publishCamera]; }];
+    [NSRunLoop.mainRunLoop addTimer:_lookTimer forMode:NSRunLoopCommonModes];
+}
+
 - (void)releaseAllTouches {
     [_captures removeAllObjects];
-    _lookDelta = CGPointZero;
-    _lookX = _lookY = 0;
+    [self stopLookSampling];
+    _pad = (theft4_touch_pad){0};
     theft4_touch_reset();
     _stickKnob.center = _labels[0].center;
-    for (UILabel *label in _labels)
-        label.backgroundColor = [UIColor colorWithWhite:0 alpha:.25];
+    [self setPressedControlsMask:0];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_active) return;
@@ -138,22 +148,25 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_active) return;
+    BOOL movedPad = NO;
     for (UITouch *touch in touches) {
         NSNumber *capture = [_captures objectForKey:touch];
-        if (capture && capture.integerValue == -1) {
+        if (!capture) continue;
+        if (capture.integerValue == -1) {
             CGPoint p = [touch locationInView:self], previous = [touch previousLocationInView:self];
             _lookDelta.x += p.x - previous.x;
             _lookDelta.y += p.y - previous.y;
+        } else {
+            movedPad = YES;
         }
     }
-    [self publishButtonsAndMovement];
+    if (movedPad) [self publishButtonsAndMovement];
+    [self startLookSampling];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_active) return;
     for (UITouch *touch in touches) {
-        if ([[_captures objectForKey:touch] isEqual:@(-1)]) {
-            _lookDelta = CGPointZero;
-            _lookX = _lookY = 0;
-        }
+        if ([[_captures objectForKey:touch] isEqual:@(-1)]) [self stopLookSampling];
         [_captures removeObjectForKey:touch];
     }
     [self publishButtonsAndMovement];
@@ -161,11 +174,22 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self touchesEnded:touches withEvent:event];
 }
-- (theft4_touch_pad)buttonsAndMovement {
-    theft4_touch_pad state = {0};
-    for (UILabel *label in _labels)
-        label.backgroundColor = [UIColor colorWithWhite:0 alpha:.25];
-    _stickKnob.center = _labels[0].center;
+- (void)setPressedControlsMask:(uint32_t)pressed {
+    uint32_t changed = _pressedControls ^ pressed;
+    for (NSInteger i = 0; changed != 0 && i < controlCount; ++i) {
+        uint32_t bit = 1u << i;
+        if (changed & bit) {
+            _labels[i].backgroundColor = (pressed & bit) ? _pressedFill : _idleFill;
+            changed &= ~bit;
+        }
+    }
+    _pressedControls = pressed;
+}
+
+- (void)publishButtonsAndMovement {
+    theft4_touch_pad state = {.rx = _pad.rx, .ry = _pad.ry};
+    CGPoint stickPosition = _labels[0].center;
+    uint32_t pressed = 0;
     for (UITouch *touch in _captures) {
         NSInteger i = [[_captures objectForKey:touch] integerValue];
         if (i < 0) continue;
@@ -179,37 +203,35 @@ static const NSInteger controlCount = sizeof(controls) / sizeof(controls[0]);
             if (magnitude > 0) { x = x / magnitude * strength; y = y / magnitude * strength; }
             state.lx = (int16_t)lround(x * 32767);
             state.ly = (int16_t)lround(y * 32767);
-            _stickKnob.center = CGPointMake(center.x + x * radius * .65, center.y - y * radius * .65);
+            stickPosition = CGPointMake(center.x + x * radius * .65, center.y - y * radius * .65);
+            pressed |= 1u;
         } else if (CGRectContainsPoint(CGRectInset(_labels[i].frame, -10, -10), p)) {
             state.buttons |= controls[i].button;
             if (controls[i].trigger == 1) state.left_trigger = 255;
             if (controls[i].trigger == 2) state.right_trigger = 255;
-            _labels[i].backgroundColor = [UIColor colorWithWhite:1 alpha:.35];
+            pressed |= 1u << i;
         }
     }
-    return state;
+    if (!CGPointEqualToPoint(_stickKnob.center, stickPosition)) _stickKnob.center = stickPosition;
+    [self setPressedControlsMask:pressed];
+    _pad = state;
+    theft4_touch_store(_pad);
 }
-- (void)publishButtonsAndMovement {
-    // Immediate releases/buttons; camera deltas are consumed only by the timer.
-    theft4_touch_pad state = [self buttonsAndMovement];
-    state.rx = _lookX;
-    state.ry = _lookY;
-    theft4_touch_store(state);
-}
-- (void)publishTouchState {
-    if (!_active) return;
-    theft4_touch_pad state = [self buttonsAndMovement];
+- (void)publishCamera {
+    if (CGPointEqualToPoint(_lookDelta, CGPointZero)) {
+        [self stopLookSampling];
+        theft4_touch_store(_pad);
+        return;
+    }
     CFTimeInterval now = CACurrentMediaTime();
     double elapsed = MAX(1.0 / 240.0, now - _lastTick);
     _lastTick = now;
     // Normalize swipe distance to a 60 Hz sample, independent of touch delivery.
     double scale = 1.0 / (18.0 * elapsed * 60.0);
-    state.rx = (int16_t)lround(MAX(-1, MIN(1, _lookDelta.x * scale)) * 32767);
-    state.ry = (int16_t)lround(MAX(-1, MIN(1, -_lookDelta.y * scale)) * 32767);
-    _lookX = state.rx;
-    _lookY = state.ry;
+    _pad.rx = (int16_t)lround(MAX(-1, MIN(1, _lookDelta.x * scale)) * 32767);
+    _pad.ry = (int16_t)lround(MAX(-1, MIN(1, -_lookDelta.y * scale)) * 32767);
     _lookDelta = CGPointZero;
-    theft4_touch_store(state);
+    theft4_touch_store(_pad);
 }
 - (void)dealloc { [_lookTimer invalidate]; }
 @end
