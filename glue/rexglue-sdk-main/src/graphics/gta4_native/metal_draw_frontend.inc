@@ -128,21 +128,52 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
       }
       }
     }
-    // Borrow the original resource only during CPU font/material sampler policy;
-    // the image cache itself does not keep retired guest snapshots alive.
-    if(metadata)metadata->source=NativeResourceView<NativeTextureResource>(resource).Share();
-    const auto unborrow=MakeScopeExit([&]{if(metadata)metadata->source.reset();});
     const auto format=metadata?metadata->format:VK_FORMAT_R8G8B8A8_UNORM;
     const bool linear=caps.float32_filtering||(format!=VK_FORMAT_R32_SFLOAT&&format!=VK_FORMAT_R32G32_SFLOAT&&format!=VK_FORMAT_R32G32B32A32_SFLOAT);
-    NativeSamplerKey sampler_key;VkSamplerCreateInfo sampler_info;r::Sampler sampler;
-    if(!PrepareNativeSampler(fetch,metadata.get(),
-        {caps.mirror_clamp_to_edge,true,float(caps.maximum_anisotropy)},linear,sampler_key,sampler_info)||
-        !r::source::DecodeSampler(sampler_info,sampler,error))return reject("Metal effective sampler preparation failed");
-    if(auto i=native_metal_frame_->samplers.find(sampler);i!=native_metal_frame_->samplers.end())packet.fetch.sampler=i->second;
-    else {
-      if(native_metal_frame_->samplers.size()>=2048)native_metal_frame_->samplers.clear();
-      packet.fetch.sampler=std::make_shared<const r::Sampler>(sampler);
-      native_metal_frame_->samplers.emplace(sampler,packet.fetch.sampler);
+    const bool font=metadata&&resource&&resource->vector_font_replacement;
+    const bool material=metadata&&metadata->aspect==VK_IMAGE_ASPECT_COLOR_BIT&&metadata->mip_levels>1&&
+        !metadata->is_reflection&&resource&&!resource->gpu_produced&&!font;
+    const bool trace=(font&&ShouldTraceVectorFonts())||
+        (material&&linear&&(texture_filtering_trace_pending_||anisotropic_filtering_trace_pending_));
+    NativeMetalFrameState::SamplerRequest request{};
+    NativeMetalFrameState::SamplerMemoEntry* memo_entry=nullptr;
+    auto& memo=native_metal_frame_->sampler_memo;
+    if(!trace) {
+      // The subresource helper checks page presence when computing LOD
+      // bounds. Keeping just that bit allows reuse across different textures.
+      auto sampler_fetch=fetch;
+      sampler_fetch.base_address=bool(fetch.base_address&0x1FFFFu);
+      sampler_fetch.mip_address=bool(fetch.mip_address&0x1FFFFu);
+      const uint32_t traits=uint32_t(bool(metadata))|(uint32_t(font)<<1)|(uint32_t(material)<<2)|
+          (uint32_t(linear)<<3)|(uint32_t(caps.mirror_clamp_to_edge)<<4);
+      request={sampler_fetch.dword_0,sampler_fetch.dword_1,sampler_fetch.dword_2,
+          sampler_fetch.dword_3,sampler_fetch.dword_4,sampler_fetch.dword_5,
+          metadata?metadata->mip_levels:0u,traits,std::bit_cast<uint32_t>(float(caps.maximum_anisotropy))};
+      if(!memo)memo=std::make_unique<NativeMetalFrameState::SamplerMemo>();
+      const auto hash=XXH3_64bits(request.data(),sizeof(request));
+      memo_entry=&(*memo)[hash&(memo->size()-1)];
+      if(memo_entry->request==request)packet.fetch.sampler=memo_entry->sampler;
+    }
+    if(!packet.fetch.sampler) {
+      // The legacy policy borrows this owner for font and material decisions.
+      // The memo contains only immutable sampler descriptors.
+      if(metadata)metadata->source=resource;
+      const auto unborrow=MakeScopeExit([&]{if(metadata)metadata->source.reset();});
+      NativeSamplerKey sampler_key;VkSamplerCreateInfo sampler_info;r::Sampler sampler;
+      if(!PrepareNativeSampler(fetch,metadata.get(),
+          {caps.mirror_clamp_to_edge,true,float(caps.maximum_anisotropy)},linear,sampler_key,sampler_info)||
+          !r::source::DecodeSampler(sampler_info,sampler,error))return reject("Metal effective sampler preparation failed");
+      auto& samplers=native_metal_frame_->samplers;
+      if(auto i=samplers.find(sampler);i!=samplers.end())packet.fetch.sampler=i->second;
+      else {
+        if(samplers.size()>=2048) {
+          samplers.clear();
+          if(memo)memo->fill({});
+        }
+        packet.fetch.sampler=std::make_shared<const r::Sampler>(sampler);
+        samplers.emplace(sampler,packet.fetch.sampler);
+      }
+      if(memo_entry)*memo_entry={request,packet.fetch.sampler};
     }
 
   output.produced=packet.produced;output.image=packet.fetch.image;output.sampler=packet.fetch.sampler;

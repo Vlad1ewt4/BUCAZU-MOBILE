@@ -7183,10 +7183,16 @@ void Gta4NativeGraphicsSystem::BeginModernShaderFrame() {
   // frame sees one filtering policy; no per-draw string copies or mixed modes.
   const auto filtering = rex::cvar::Query<std::string>("gta4_texture_filtering");
   const auto anisotropy = rex::cvar::Query<std::string>("gta4_anisotropic_filtering");
-  if (filtering != active_texture_filtering_) {
+  const bool filtering_changed = filtering != active_texture_filtering_;
+  const bool anisotropy_changed = anisotropy != active_anisotropic_filtering_;
+#ifdef THEFT4_DIRECT_METAL_BACKEND
+  if (native_metal_frame_ && (filtering_changed || anisotropy_changed))
+    native_metal_frame_->sampler_memo.reset();
+#endif
+  if (filtering_changed) {
     active_texture_filtering_ = filtering; texture_filtering_trace_pending_ = true;
   }
-  if (anisotropy != active_anisotropic_filtering_) {
+  if (anisotropy_changed) {
     active_anisotropic_filtering_ = anisotropy; anisotropic_filtering_trace_pending_ = true;
   }
   // Registry queries share the writers' mutex. Do not read the raw Boolean

@@ -81,6 +81,15 @@ struct Gta4NativeGraphicsSystem::NativeMetalFrameState {
   // exact recipes, new layouts retain the legacy conversion path.
   std::map<NativeMetalVertexConversionPlan,std::shared_ptr<const NativeMetalVertexConversion>> vertex_conversions;
   std::map<theft4::render::Sampler,std::shared_ptr<const theft4::render::Sampler>> samplers;
+  using SamplerRequest = std::array<uint32_t,9>;
+  struct SamplerMemoEntry {
+    SamplerRequest request{};
+    std::shared_ptr<const theft4::render::Sampler> sampler;
+  };
+  // Keep lookup storage on the worker heap so each temporary frame state can
+  // transfer it without clearing or moving hundreds of entries.
+  using SamplerMemo = std::array<SamplerMemoEntry,512>;
+  std::unique_ptr<SamplerMemo> sampler_memo;
   uint64_t pipeline_hits=0,pipeline_misses=0;
   struct DrawTiming {uint64_t pipeline=0,constants=0,vertices=0,indices=0,fetches=0,validate=0;};
   DrawTiming draw_timing;
@@ -139,6 +148,7 @@ void Gta4NativeGraphicsSystem::ResetNativeMetalFrontend(bool clear_registrations
     native_metal_frame_->shared_constants.Clear();native_metal_frame_->constant_arena.reset();
     native_metal_frame_->vertex_conversions.clear();
     native_metal_frame_->pipelines.clear();native_metal_frame_->samplers.clear();
+    native_metal_frame_->sampler_memo.reset();
     native_metal_frame_->projected_constants.reset();
     native_metal_frame_->virtual_journal.FinishBatch();
     native_metal_frame_->continuity.EndGuestFrame();
@@ -1168,6 +1178,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
   next.pipelines=std::move(native_metal_frame_->pipelines);
   next.vertex_conversions=std::move(native_metal_frame_->vertex_conversions);
   next.samplers=std::move(native_metal_frame_->samplers);
+  next.sampler_memo=std::move(native_metal_frame_->sampler_memo);
   next.pipeline_hits=native_metal_frame_->pipeline_hits;next.pipeline_misses=native_metal_frame_->pipeline_misses;
   next.projected_constants=std::move(native_metal_frame_->projected_constants);
   next.resource_admission=std::move(native_metal_frame_->resource_admission);
