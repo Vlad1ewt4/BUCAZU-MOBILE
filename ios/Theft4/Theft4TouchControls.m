@@ -326,3 +326,4 @@ static CGRect HitRect(CGRect frame, CGFloat minimum) {
         theft4_touch_reset();
     }
 }
+@end

@@ -163,7 +163,7 @@ void Theft4HUDPaintControl(UIButton *button, Theft4HUDContext context, Theft4Tou
     button.backgroundColor = pressed ? [UIColor colorWithRed:.12 green:.39 blue:.34 alpha:.96] :
         (action ? [UIColor colorWithRed:.04 green:.18 blue:.17 alpha:.77] :
                   [UIColor colorWithRed:.055 green:.07 blue:.09 alpha:stick ? .28 : .70]);
-    button.layer.borderCurve = kCACornerCurveContinuous;
+    button.layer.cornerCurve = kCACornerCurveContinuous;
 }
 
 void Theft4HUDConfigureControl(UIButton *button, Theft4HUDContext context, Theft4TouchControl control,
@@ -183,7 +183,7 @@ void Theft4HUDConfigureControl(UIButton *button, Theft4HUDContext context, Theft
     config.imagePadding = 1;
     const CGFloat icon = fmax(7, fmin(24, height * (compact ? .44 : .37)));
     if (!stick) {
-        const UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:icon
+        UIImageSymbolConfiguration *const size = [UIImageSymbolConfiguration configurationWithPointSize:icon
                                                                                                  weight:UIImageSymbolWeightSemibold];
         config.image = [UIImage systemImageNamed:ControlIcon(context, control, expanded) withConfiguration:size];
     }
