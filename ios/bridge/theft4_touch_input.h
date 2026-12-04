@@ -21,6 +21,7 @@ typedef enum {
 } Theft4HUDContext;
 
 void theft4_touch_store(theft4_touch_pad state);
+void theft4_touch_cancel(theft4_touch_pad remaining);
 void theft4_touch_reset(void);
 // Merge user-0 physical input with touch; returns a coherent packet number.
 uint32_t theft4_touch_merge(theft4_touch_pad *physical);

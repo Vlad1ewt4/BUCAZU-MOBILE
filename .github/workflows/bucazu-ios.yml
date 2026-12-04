@@ -15,9 +15,13 @@ on:
         options:
           - macos-26
           - xcode-27
+      draft_release:
+        description: "Store the IPA in an unpublished GitHub Release"
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-ios:
@@ -33,6 +37,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Prepare Xcode
         run: |
@@ -51,6 +56,9 @@ jobs:
           c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_layout_test.cpp \
             ios/bridge/theft4_touch_input.cpp -o "$RUNNER_TEMP/touch-layout-test"
           "$RUNNER_TEMP/touch-layout-test"
+          c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_input_test.cpp \
+            ios/bridge/theft4_touch_input.cpp -o "$RUNNER_TEMP/touch-input-test"
+          "$RUNNER_TEMP/touch-input-test"
           c++ -std=c++20 -O2 -Iios/bridge -Iglue/rexglue-sdk-main/gta4-recomp/src \
             ios/tests/round1_runtime_test.cpp -o "$RUNNER_TEMP/frame-pacing-test"
           "$RUNNER_TEMP/frame-pacing-test"
@@ -72,6 +80,10 @@ jobs:
             ios/tests/frame_surface_admission_test.cpp ios/bridge/theft4_frame_plan.cpp \
             ios/bridge/theft4_render_plan.cpp -o "$RUNNER_TEMP/frame-surface-test"
           "$RUNNER_TEMP/frame-surface-test"
+          c++ -std=c++20 -O2 -Iios/bridge -Ithirdparty/json/single_include \
+            tools/direct-metal/frame_plan_test.cpp ios/bridge/theft4_frame_plan.cpp \
+            ios/bridge/theft4_render_plan.cpp -o "$RUNNER_TEMP/frame-plan-test"
+          "$RUNNER_TEMP/frame-plan-test"
 
       - name: Download compatible XeniOS
         run: |
@@ -170,6 +182,7 @@ jobs:
           (cd dist && shasum -a 256 *.ipa > SHA256SUMS)
 
       - name: Upload IPA
+        if: ${{ !inputs.draft_release }}
         uses: actions/upload-artifact@v4
         with:
           name: BUCAZU-iOS-Build
@@ -178,3 +191,16 @@ jobs:
             dist/SHA256SUMS
             dist/SOURCE_REVISION.txt
           if-no-files-found: error
+
+      - name: Upload IPA to a draft release
+        if: ${{ inputs.draft_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision="$(cat dist/SOURCE_REVISION.txt)"
+          tag="ios-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" dist/*.ipa dist/SHA256SUMS dist/SOURCE_REVISION.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$revision" --draft \
+            --title "BUCAZU Mobile iOS candidate ${revision:0:7}" \
+            --notes "Internal iPhone test build. Full source revision and SHA-256 checksums are attached." \
+            | tee -a "$GITHUB_STEP_SUMMARY"

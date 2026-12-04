@@ -206,14 +206,23 @@ bool Validate(const Shape& s,std::span<const uint8_t> bytes,std::span<const Text
   if (s.levels>std::bit_width(largest)) return reject("Too many immutable Metal texture mip levels");
   const NSUInteger slices=cube ? s.layers*6 : array ? s.layers : 1;
   if (uploads.size()!=slices*s.levels) return reject("Immutable Metal texture requires every mip and slice");
-  std::vector<bool> seen(uploads.size());
+  // A full 2D or cube mip chain normally fits in the stack bitmap.
+  std::array<uint64_t,2> inline_seen{};
+  std::vector<uint64_t> overflow_seen;
+  std::span<uint64_t> seen(inline_seen);
+  const size_t words=(uploads.size()+63)/64;
+  if(words>seen.size()){overflow_seen.resize(words);seen=overflow_seen;}
   for (const auto& u:uploads) {
     if (u.level>=s.levels || u.slice>=slices ||
         u.width!=std::max(NSUInteger(1),s.width>>u.level) ||
         u.height!=std::max(NSUInteger(1),s.height>>u.level) ||
-        u.depth!=(volume ? std::max(NSUInteger(1),s.depth>>u.level) : 1) ||
-        seen[u.slice*s.levels+u.level]) return reject("Invalid or repeated immutable Metal texture subresource");
-    seen[u.slice*s.levels+u.level]=true;
+        u.depth!=(volume ? std::max(NSUInteger(1),s.depth>>u.level) : 1))
+      return reject("Invalid immutable Metal texture subresource");
+    const size_t index=u.slice*s.levels+u.level;
+    const uint64_t bit=uint64_t(1)<<(index%64);
+    auto& word=seen[index/64];
+    if(word&bit)return reject("Repeated immutable Metal texture subresource");
+    word|=bit;
     const size_t columns=(u.width+block.width-1)/block.width, rows=(u.height+block.height-1)/block.height;
     size_t row_bytes=0,image_bytes=0,preceding_images=0,preceding_rows=0;
     if (!Multiply(columns,block.bytes,row_bytes) || u.bytes_per_row<row_bytes ||

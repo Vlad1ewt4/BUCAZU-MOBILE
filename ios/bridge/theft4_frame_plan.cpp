@@ -39,7 +39,7 @@ template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& 
     const auto& pass=std::get<Pass>(f.commands[n]);
     for(const auto& c:pass.commands){
       if(const auto* draw=std::get_if<FrameDraw>(&c)) {
-        if(draw->produced.HasViews())for(const auto& view:draw->produced)if(view)read(*view);
+        for(const auto& view:draw->produced.Slots())if(view)read(*view);
       }
       else if(const auto* host=GetHostDraw(c)){for(const auto& input:host->fetches)if(input.produced)read(*input.produced);}
     }
@@ -233,15 +233,41 @@ static Pass& AppendPassImpl(FramePlan& frame,Pass next,bool explicit_clear) {
       *previous=std::move(next);return *previous;
     }
   }
-  const auto compatible=[](const std::optional<Attachment>& a,const std::optional<Attachment>& b) {
+  bool terminal_resolve=false;
+  const auto compatible=[&](const std::optional<Attachment>& a,const std::optional<Attachment>& b) {
     if(bool(a)!=bool(b))return false;
-    return !a||(a->view==b->view&&!a->resolve&&!b->resolve&&
-        a->store==Store::Store&&b->store==Store::Store&&b->load==Load::Load);
+    if(!a)return true;
+    if(a->view!=b->view||a->resolve||a->store!=Store::Store||b->load!=Load::Load)return false;
+    if(!b->resolve)return b->store==Store::Store;
+    if(!next.commands.empty()||a->view.aspect==Aspect::Color||b->filter!=ResolveFilter::Sample0||
+       (a->load!=Load::Load&&a->load!=Load::Clear)||
+       (b->store!=Store::Resolve&&b->store!=Store::StoreAndResolve))return false;
+    // Sample-zero depth/stencil resolve has no color averaging or conversion.
+    // Binding its destination early must not affect any earlier sample.
+    const auto reads_destination=[&](const auto& view) {
+      return view&&SampledViewContains(*view,*b->resolve);
+    };
+    for(const auto& command:previous->commands) {
+      if(const auto* draw=std::get_if<FrameDraw>(&command)) {
+        if(std::ranges::any_of(draw->produced.Slots(),reads_destination))return false;
+      } else if(const auto* host=GetHostDraw(command)) {
+        if(std::ranges::any_of(host->fetches,[&](const auto& fetch){return reads_destination(fetch.produced);}))return false;
+      }
+    }
+    terminal_resolve=true;return true;
   };
   bool merge=previous&&previous->attachmentless_extent==next.attachmentless_extent&&compatible(previous->depth,next.depth)&&compatible(previous->stencil,next.stencil);
   if(merge)for(size_t slot=0;slot<next.colors.size();++slot)
     merge&=compatible(previous->colors[slot],next.colors[slot]);
   if(merge) {
+    const auto finish=[](std::optional<Attachment>& a,const std::optional<Attachment>& b) {
+      if(!b||!b->resolve)return;
+      a->store=b->store;a->resolve=b->resolve;a->filter=b->filter;
+    };
+    if(terminal_resolve) {
+      for(size_t slot=0;slot<next.colors.size();++slot)finish(previous->colors[slot],next.colors[slot]);
+      finish(previous->depth,next.depth);finish(previous->stencil,next.stencil);
+    }
     previous->commands.insert(previous->commands.end(),std::make_move_iterator(next.commands.begin()),
                               std::make_move_iterator(next.commands.end()));
     return *previous;
@@ -574,8 +600,9 @@ static bool ValidateFrameImpl(const FramePlan& f,const SurfaceContents& initial,
       if(c.width!=width||c.height!=height||p.samples!=samples)return Reject(error,"Draw extent differs from its ordered pass");
       if(p.colors!=color_formats)return Reject(error,"Draw color formats differ from its ordered pass");
       if(p.depth!=depth_format||p.stencil!=stencil_format)return Reject(error,"Draw depth/stencil differs from its ordered pass");
-      for(size_t slot=0;slot<item.produced.size();++slot)if(item.produced[slot]) {
-        const auto& view=*item.produced[slot];
+      const auto produced=item.produced.Slots();
+      for(size_t slot=0;slot<produced.size();++slot)if(produced[slot]) {
+        const auto& view=*produced[slot];
         if(!sampled_valid(view,error))return false;
         if(view.aspect==Aspect::Stencil||!SampledViewDefined(view,contents)||
            c.draw.fetches[slot].image||!c.draw.fetches[slot].sampler)

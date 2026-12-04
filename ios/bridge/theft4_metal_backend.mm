@@ -7,6 +7,7 @@
 #include <deque>
 #include <thread>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <TargetConditionals.h>
@@ -86,7 +87,8 @@ class Backend final:public render::FrameBackend {
     target=result;error.clear();return true;
   }
   bool Submit(std::shared_ptr<const render::FramePlan> plan,bool present,
-              std::string& error,render::SurfaceContents* published=nullptr) override {
+              std::string& error,render::SurfaceContents* published=nullptr,
+              render::FrameQueueTiming* queue_timing=nullptr) override {
     if(!Worker(error) || !Healthy(error))return false;
     if(!plan || plan->commands.empty()){error="Empty Metal frame submission rejected";return false;}
     if(present && (!layer_ || !plan->output)) {
@@ -94,17 +96,23 @@ class Backend final:public render::FrameBackend {
     }
     using Clock=std::chrono::steady_clock;
     const bool diagnostics=!theft4_retail_mode();
-    const auto now=[&]{return diagnostics?Clock::now():Clock::time_point{};};
-    const auto began=now();
+    const bool measure_waits=diagnostics||queue_timing;
+    const auto now=[&]{return measure_waits?Clock::now():Clock::time_point{};};
+    const auto began=diagnostics?now():Clock::time_point{};
+    render::FrameQueueTiming measured;
+    measured.sequence=plan->sequence;measured.in_flight_limit=maximum_;
     // Reap completed work and bound admission before acquiring a scarce drawable.
-    while(!pending_.empty() && (pending_.front().receipt.Completed() || pending_.size()>=maximum_)) {
-      if(!FinishOldest(error))return false;
+    while(!pending_.empty()) {
+      const bool complete=pending_.front().receipt.Completed();
+      if(!complete&&pending_.size()<maximum_)break;
+      if(!FinishOldest(error,measure_waits&&!complete?&measured.slot_wait_ns:nullptr,
+                       queue_timing?&measured:nullptr))return false;
     }
-    const auto admitted=now();
+    const auto admitted=diagnostics?now():Clock::time_point{};
     const bool profile_gpu=detailed_gpu_&&!theft4_retail_mode()&&present&&plan->commands.size()>=40&&
         (!profile_attempted_||presentations_-last_profile_presentation_>=180);
     if(profile_gpu){profile_attempted_=true;last_profile_presentation_=presentations_;}
-    double drawable_ms=0;Receipt receipt;
+    Receipt receipt;
     @autoreleasepool {
       if(present) {
         render::PresentationTarget target;
@@ -118,13 +126,15 @@ class Backend final:public render::FrameBackend {
         }
         const auto drawable_begin=now();
         id<CAMetalDrawable> drawable=[layer_ nextDrawable];
-        if(diagnostics)drawable_ms=std::chrono::duration<double,std::milli>(now()-drawable_begin).count();
+        if(measure_waits)measured.drawable_wait_ns=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now()-drawable_begin).count();
         if(!drawable){error="Metal drawable temporarily unavailable";return false;}
         receipt=adapter_->SubmitAndPresent(plan,output->key,drawable,error,published,profile_gpu);
       } else receipt=adapter_->Submit(plan,error,published);
     }
     if(!receipt)return false;
-    const auto submitted_at=now();
+    const auto submitted_at=diagnostics?now():Clock::time_point{};
+    const double drawable_ms=double(measured.drawable_wait_ns)/1e6;
     const double submit_ms=diagnostics?std::chrono::duration<double,std::milli>(submitted_at-began).count():0;
     // The periodic summary can miss the exact spike. Keep a bounded slow-only
     // record of admission, driver preparation and encoding for attribution.
@@ -188,7 +198,9 @@ class Backend final:public render::FrameBackend {
     // explicitly profiled submission needs the full plan for pass attribution.
     auto surfaces=plan->surfaces;
     pending_.push_back({std::move(receipt),profile_gpu?std::move(plan):nullptr,std::move(surfaces),
-                       present,timing.render_passes,timing.image_copies});
+                       measured.sequence,present,timing.render_passes,timing.image_copies,
+                       double(measured.slot_wait_ns)/1e6,drawable_ms});
+    if(queue_timing)*queue_timing=measured;
     error.clear();return true;
   }
   bool Drain(std::string& error) override {
@@ -242,7 +254,9 @@ class Backend final:public render::FrameBackend {
     Receipt receipt;
     std::shared_ptr<const render::FramePlan> owner;
     std::vector<std::shared_ptr<const render::Surface>> surfaces;
+    uint64_t sequence=0;
     bool present=false;uint64_t render_passes=0,image_copies=0;
+    double slot_wait_ms=0,drawable_ms=0;
   };
   bool Worker(std::string& error) const {
     if(!renderer_ || !adapter_){error="Metal worker is not open";return false;}
@@ -252,25 +266,32 @@ class Backend final:public render::FrameBackend {
   bool Healthy(std::string& error) const {
     if(!failure_.empty()){error=failure_;return false;}error.clear();return true;
   }
-  bool FinishOldest(std::string& error) {
+  bool FinishOldest(std::string& error,uint64_t* slot_wait_ns=nullptr,
+                    render::FrameQueueTiming* queue_timing=nullptr) {
     auto submitted=std::move(pending_.front());pending_.pop_front();
+    using Clock=std::chrono::steady_clock;
+    const auto wait_began=slot_wait_ns?Clock::now():Clock::time_point{};
     const bool okay=submitted.receipt.Wait(error);
-    if(okay&&!theft4_retail_mode()) {
+    if(slot_wait_ns)*slot_wait_ns+=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-wait_began).count();
+    const bool diagnostics=!theft4_retail_mode();
+    const double gpu_ms=okay&&(queue_timing||diagnostics)?submitted.receipt.GpuMilliseconds():0;
+    if(okay&&queue_timing) {
+      ++queue_timing->completed_buffers;
+      queue_timing->completed_sequence=submitted.sequence;
+      queue_timing->completed_gpu_ns=std::isfinite(gpu_ms)&&gpu_ms>0?uint64_t(gpu_ms*1e6):0;
+    }
+    if(okay&&diagnostics) {
       if(submitted.present&&gpu_sample_count_%60==0) {
         char context[256];std::snprintf(context,sizeof(context),"gta4-metal-device-context: thermal-state=%ld low-power=%d",
           (long)NSProcessInfo.processInfo.thermalState,int(NSProcessInfo.processInfo.lowPowerModeEnabled));
         if(diagnostic_)diagnostic_(context);else std::fprintf(stderr,"%s\n",context);
       }
-      last_gpu_ms_=submitted.receipt.GpuMilliseconds();
+      last_gpu_ms_=gpu_ms;
       frame_gpu_work_ms_+=last_gpu_ms_;
-      if(submitted.present){gpu_samples_[gpu_sample_count_++%gpu_samples_.size()]=frame_gpu_work_ms_;frame_gpu_work_ms_=0;}
-      if(submitted.present&&gpu_sample_count_%gpu_samples_.size()==0) {
-        auto sorted=gpu_samples_;std::sort(sorted.begin(),sorted.end());
-        char message[512];std::snprintf(message,sizeof(message),
-          "gta4-metal-gpu-work-budget: title-frames=60 ceiling-ms=30 p50-ms=%.3f p95-ms=%.3f p99-ms=%.3f max-ms=%.3f over-budget=%zu",
-          sorted[29],sorted[56],sorted[59],sorted[59],size_t(std::count_if(sorted.begin(),sorted.end(),[](double ms){return ms>30;})));
-        if(diagnostic_)diagnostic_(message);else std::fprintf(stderr,"%s\n",message);
-      }
+      frame_gpu_timing_valid_&=std::isfinite(last_gpu_ms_)&&last_gpu_ms_>0;
+      frame_slot_wait_ms_+=submitted.slot_wait_ms;
+      if(submitted.present)RecordFrameTimings(submitted.drawable_ms);
       auto timings=submitted.receipt.GpuPassTimings();
       if(!timings.empty()&&submitted.owner) {
         std::vector<const render::Pass*> passes;
@@ -328,6 +349,33 @@ class Backend final:public render::FrameBackend {
     if(!okay && failure_.empty())failure_=error.empty()?"Metal GPU completion failed":error;
     return okay;
   }
+  void RecordFrameTimings(double drawable_ms) {
+    const size_t sample=gpu_sample_count_++%gpu_samples_.size();
+    gpu_samples_[sample]=frame_gpu_timing_valid_?frame_gpu_work_ms_:0;
+    slot_samples_[sample]=frame_slot_wait_ms_;
+    drawable_samples_[sample]=drawable_ms;
+    frame_gpu_work_ms_=frame_slot_wait_ms_=0;
+    frame_gpu_timing_valid_=true;
+    if(gpu_sample_count_%gpu_samples_.size())return;
+
+    auto gpu=gpu_samples_,slot=slot_samples_,drawable=drawable_samples_;
+    std::ranges::sort(gpu);std::ranges::sort(slot);std::ranges::sort(drawable);
+    const auto first=std::upper_bound(gpu.begin(),gpu.end(),0.0);
+    const size_t valid=gpu.end()-first;
+    const auto percentile=[&](size_t percent){return valid?first[(valid*percent+99)/100-1]:0.0;};
+    const auto over=[&](double ms){return size_t(gpu.end()-std::upper_bound(first,gpu.end(),ms));};
+    char message[512];
+    std::snprintf(message,sizeof(message),
+      "gta4-metal-gpu-work-budget: title-frames=%zu ceiling-ms=30 p50-ms=%.3f p95-ms=%.3f p99-ms=%.3f max-ms=%.3f over-budget=%zu valid-gpu-samples=%zu over-33.33ms=%zu over-16.67ms=%zu",
+      gpu.size(),percentile(50),percentile(95),percentile(99),gpu.back(),over(30),valid,
+      over(1000.0/30),over(1000.0/60));
+    if(diagnostic_)diagnostic_(message);else std::fprintf(stderr,"%s\n",message);
+    const size_t p95=(slot.size()*95+99)/100-1;
+    std::snprintf(message,sizeof(message),
+      "gta4-metal-frame-waits: title-frames=%zu in-flight=%u slot-p95-ms=%.3f slot-max-ms=%.3f drawable-p95-ms=%.3f drawable-max-ms=%.3f",
+      slot.size(),maximum_,slot[p95],slot.back(),drawable[p95],drawable.back());
+    if(diagnostic_)diagnostic_(message);else std::fprintf(stderr,"%s\n",message);
+  }
   __strong CAMetalLayer* layer_=nil;
   __strong id<MTLDevice> device_=nil;
   render::BackendCapabilities caps_;
@@ -337,8 +385,10 @@ class Backend final:public render::FrameBackend {
   uint64_t presentations_=0;double last_gpu_ms_=0;
   uint32_t slow_submissions_=0;
   std::chrono::steady_clock::time_point last_slow_submission_{};
-  std::array<double,60> gpu_samples_{};size_t gpu_sample_count_=0;
-  double frame_gpu_work_ms_=0;
+  std::array<double,60> gpu_samples_{},slot_samples_{},drawable_samples_{};
+  size_t gpu_sample_count_=0;
+  double frame_gpu_work_ms_=0,frame_slot_wait_ms_=0;
+  bool frame_gpu_timing_valid_=true;
   bool detailed_gpu_=false,profile_attempted_=false;uint64_t last_profile_presentation_=0;
   bool open_attempted_=false;
   std::thread::id worker_;

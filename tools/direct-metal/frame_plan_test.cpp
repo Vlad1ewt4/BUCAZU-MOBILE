@@ -139,8 +139,8 @@ int main() {
   }
 
   // Consecutive title draws retain their order in a single encoder. Admission
-  // still sees the actual initial clear; later clears, target changes, copies,
-  // discard stores and resolves are boundaries and cannot disappear.
+  // still sees the actual initial clear; later clears, target changes, copies
+  // and discard stores are boundaries.
   FramePlan joined;joined.sequence=1;joined.surfaces={SurfaceFor(101),SurfaceFor(102)};
   Pass begin;begin.colors[0]=Color(101);begin.colors[0]->clear_color={0.25,0,0,1};
   AppendPass(joined,begin);
@@ -177,6 +177,40 @@ int main() {
   AppendPass(boundary,continuation);assert(boundary.commands.size()==2);
   boundary=joined;boundary.commands.push_back(ImageCopy{});AppendPass(boundary,continuation);
   assert(boundary.commands.size()==3);
+  {
+    FramePlan reference;reference.sequence=1;reference.surfaces={SurfaceFor(1,4),SurfaceFor(2)};
+    auto source=SurfaceFor(11,4),destination=SurfaceFor(12);
+    source->format=destination->format=Format::Depth32FloatStencil8;
+    reference.surfaces={source,destination};
+    Pass geometry;geometry.depth=Color(11);geometry.depth->view.aspect=Aspect::Depth;
+    geometry.stencil=geometry.depth;geometry.stencil->view.aspect=Aspect::Stencil;
+    auto capture=DrawFor();
+    capture->draw.pipeline.samples=4;capture->draw.pipeline.colors={};
+    capture->draw.pipeline.depth=capture->draw.pipeline.stencil=source->format;
+    geometry.commands={FrameDraw{capture,{}}};
+    Pass resolve;
+    resolve.depth=geometry.depth;resolve.depth->load=Load::Load;
+    resolve.depth->resolve=SurfaceView{{12,1},0,0,Aspect::Depth};
+    resolve.depth->filter=ResolveFilter::Sample0;
+    resolve.stencil=resolve.depth;resolve.stencil->view.aspect=Aspect::Stencil;
+    resolve.stencil->resolve->aspect=Aspect::Stencil;
+    for(const auto store:{Store::Resolve,Store::StoreAndResolve}) {
+      resolve.depth->store=resolve.stencil->store=store;
+      reference.commands={geometry,resolve};
+      auto fused=reference;fused.commands.pop_back();AppendPass(fused,resolve);
+      assert(fused.commands.size()==1&&std::get<Pass>(fused.commands[0]).depth->store==store);
+      SurfaceContents separate_contents,fused_contents;
+      assert(ValidateFrame(reference,{},separate_contents,error));
+      assert(ValidateFrame(fused,{},fused_contents,error)&&separate_contents==fused_contents);
+    }
+    auto dependent=geometry;
+    std::get<FrameDraw>(dependent.commands[0]).produced[0]=*resolve.depth->resolve;
+    reference.commands={dependent};AppendPass(reference,resolve);
+    assert(reference.commands.size()==2);
+    assert(ValidateFrame(reference,{*resolve.depth->resolve},result,error));
+    reference.commands={geometry};resolve.commands=geometry.commands;
+    AppendPass(reference,resolve);assert(reference.commands.size()==2);
+  }
   FramePlan attachmentless;attachmentless.sequence=100;
   Pass no_targets;no_targets.attachmentless_extent={4,4};
   auto no_target_draw=DrawFor();no_target_draw->draw.pipeline.colors={};

@@ -78,6 +78,9 @@ class ProducedViews {
   }
   auto begin()const{return Read().begin();}
   auto end()const{return Read().end();}
+  std::span<const Values::value_type> Slots()const {
+    return values_?std::span<const Values::value_type>(*values_):std::span<const Values::value_type>{};
+  }
   bool HasViews()const{return values_&&std::any_of(values_->begin(),values_->end(),[](const auto& v){return bool(v);});}
   size_t AllocatedBytes()const{return values_?sizeof(Values):0;}
  private:

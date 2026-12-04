@@ -6,6 +6,8 @@
 namespace {
 std::mutex mutex;
 theft4_touch_pad touch{}, previous{};
+uint16_t pending_buttons = 0;
+uint8_t pending_left_trigger = 0, pending_right_trigger = 0;
 uint32_t packet = 0;
 std::atomic<Theft4HUDContext> hud_context{Theft4HUDOnFoot};
 std::atomic<void (*)(void)> context_changed{nullptr};
@@ -24,9 +26,27 @@ void MergeStick(int16_t tx, int16_t ty, int16_t &px, int16_t &py) {
 }
 void theft4_touch_store(theft4_touch_pad state) {
     std::lock_guard lock(mutex);
+    // UIKit can finish a short tap between two guest controller polls.
+    pending_buttons |= state.buttons & ~touch.buttons;
+    if (!touch.left_trigger && state.left_trigger)
+        pending_left_trigger = std::max(pending_left_trigger, state.left_trigger);
+    if (!touch.right_trigger && state.right_trigger)
+        pending_right_trigger = std::max(pending_right_trigger, state.right_trigger);
     touch = state;
 }
-void theft4_touch_reset(void) { theft4_touch_store({}); }
+void theft4_touch_cancel(theft4_touch_pad remaining) {
+    std::lock_guard lock(mutex);
+    pending_buttons &= ~(touch.buttons & ~remaining.buttons);
+    if (touch.left_trigger && !remaining.left_trigger) pending_left_trigger = 0;
+    if (touch.right_trigger && !remaining.right_trigger) pending_right_trigger = 0;
+    touch = remaining;
+}
+void theft4_touch_reset(void) {
+    std::lock_guard lock(mutex);
+    touch = {};
+    pending_buttons = 0;
+    pending_left_trigger = pending_right_trigger = 0;
+}
 void theft4_touch_observe_context(void (*changed)(void)) {
     context_changed.store(changed);
 }
@@ -40,9 +60,11 @@ void theft4_touch_publish_context(Theft4HUDContext context) {
 }
 uint32_t theft4_touch_merge(theft4_touch_pad *physical) {
     std::lock_guard lock(mutex);
-    physical->buttons |= touch.buttons;
-    physical->left_trigger = std::max(physical->left_trigger, touch.left_trigger);
-    physical->right_trigger = std::max(physical->right_trigger, touch.right_trigger);
+    physical->buttons |= touch.buttons | pending_buttons;
+    physical->left_trigger = std::max({physical->left_trigger, touch.left_trigger, pending_left_trigger});
+    physical->right_trigger = std::max({physical->right_trigger, touch.right_trigger, pending_right_trigger});
+    pending_buttons = 0;
+    pending_left_trigger = pending_right_trigger = 0;
     MergeStick(touch.lx, touch.ly, physical->lx, physical->ly);
     MergeStick(touch.rx, touch.ry, physical->rx, physical->ry);
     if (!Equal(*physical, previous)) { ++packet; previous = *physical; }

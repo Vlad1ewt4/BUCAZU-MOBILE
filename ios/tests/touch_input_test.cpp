@@ -28,5 +28,22 @@ int main() {
     pad = {};
     theft4_touch_merge(&pad);
     assert(pad.buttons == 0 && pad.lx == 0 && pad.ry == 0);
+    theft4_touch_store({0x1000, 255, 0});
+    theft4_touch_store({0x2000, 0, 255});
+    theft4_touch_store({});
+    auto tap = theft4_touch_merge(&pad);
+    assert(pad.buttons == 0x3000 && pad.left_trigger == 255 && pad.right_trigger == 255);
+    pad = {};
+    assert(theft4_touch_merge(&pad) != tap && pad.buttons == 0 &&
+           pad.left_trigger == 0 && pad.right_trigger == 0);
+    theft4_touch_store({0x3000, 255, 255});
+    theft4_touch_cancel({0x2000, 0, 255});
+    theft4_touch_merge(&pad);
+    assert(pad.buttons == 0x2000 && pad.left_trigger == 0 && pad.right_trigger == 255);
+    theft4_touch_store({0x1000, 255, 0});
+    theft4_touch_reset();
+    pad = {};
+    theft4_touch_merge(&pad);
+    assert(pad.buttons == 0 && pad.left_trigger == 0);
     puts("touch input merge/release/packet tests passed");
 }

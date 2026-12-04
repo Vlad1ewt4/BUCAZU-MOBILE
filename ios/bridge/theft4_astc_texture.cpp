@@ -19,6 +19,7 @@
 namespace theft4::astc {
 namespace {
 
+constexpr size_t kMaxMipCount = 128;
 constexpr size_t kMaxMipBytes = 64u * 1024u * 1024u;
 constexpr size_t kMaxTextureBytes = 256u * 1024u * 1024u;
 constexpr uint64_t kMaxCacheBytes = 1024ull * 1024ull * 1024ull;
@@ -94,7 +95,7 @@ bool ValidInput(const Input& input, std::string* error) {
     SetError(error, "Only BC1, BC2, and BC3 are supported.");
     return false;
   }
-  if (!input.width || !input.height || input.mips.empty() || input.mips.size() > 128 ||
+  if (!input.width || !input.height || input.mips.empty() || input.mips.size() > kMaxMipCount ||
       input.payload.empty() || input.payload.size() > kMaxTextureBytes) {
     SetError(error, "Texture dimensions or payload are outside the preparation limit.");
     return false;
@@ -272,25 +273,31 @@ bool EnsureEncoder(EncoderContext& encoder, std::string* error) {
 bool ReadCache(const std::filesystem::path& path, const Input& input, Prepared& output) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) return false;
-  std::ifstream file(path, std::ios::binary);
+  // Validate the size of the file we actually opened. A concurrent cache
+  // writer can replace the pathname while this handle still reads the old file.
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const auto file_size = file.tellg();
+  if (file_size < std::streamoff(sizeof(CacheHeader))) return false;
+  file.seekg(0);
   CacheHeader header{};
   file.read(reinterpret_cast<char*>(&header), sizeof(header));
   if (!file || std::memcmp(header.magic, kMagic.data(), kMagic.size()) ||
       header.schema != 1 || header.source_format != uint32_t(input.format) ||
       header.source_hash != input.content_hash || header.width != input.width ||
       header.height != input.height || header.mip_count != input.mips.size() ||
+      header.mip_count > kMaxMipCount ||
       header.payload_size > kMaxTextureBytes) return false;
   const uint64_t expected_size = sizeof(header) +
       uint64_t(header.mip_count) * sizeof(CacheMip) + header.payload_size;
-  if (std::filesystem::file_size(path, ec) != expected_size || ec) return false;
-  std::vector<CacheMip> disk_mips(header.mip_count);
+  if (uint64_t(file_size) != expected_size) return false;
+  std::array<CacheMip, kMaxMipCount> disk_mips;
   file.read(reinterpret_cast<char*>(disk_mips.data()),
-            std::streamsize(disk_mips.size() * sizeof(CacheMip)));
+            std::streamsize(header.mip_count * sizeof(CacheMip)));
   if (!file) return false;
   Prepared candidate;
   candidate.format = OutputFormat::kAstc4x4;
-  candidate.mips.reserve(disk_mips.size());
-  for (size_t i = 0; i < disk_mips.size(); ++i) {
+  candidate.mips.reserve(header.mip_count);
+  for (size_t i = 0; i < header.mip_count; ++i) {
     const CacheMip& disk = disk_mips[i];
     const Mip& source = input.mips[i];
     if (disk.level != source.level || disk.width != source.width ||

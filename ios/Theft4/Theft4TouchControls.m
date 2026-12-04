@@ -202,6 +202,8 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_active) return;
+    if (_context != theft4_touch_context()) [self refreshHUDProfile];
+    if (_layoutDirty) [self layoutIfNeeded];
     for (UITouch *touch in touches) {
         CGPoint p = [touch locationInView:self];
         NSInteger capture = [self buttonAtPoint:p];
@@ -241,7 +243,7 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
     if (movedPad) [self publishButtonsAndMovement];
     [self startLookSampling];
 }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+- (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
     if (!_active) return;
     for (UITouch *touch in touches) {
         if (touch == _cameraTouch) {
@@ -255,10 +257,13 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
         }
         [_captures removeObjectForKey:touch];
     }
-    [self publishButtonsAndMovement];
+    [self publishButtonsAndMovementCancelling:cancelled];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self finishTouches:touches cancelled:NO];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self touchesEnded:touches withEvent:event];
+    [self finishTouches:touches cancelled:YES];
 }
 - (void)setPressedControlsMask:(uint32_t)pressed {
     uint32_t changed = _pressedControls ^ pressed;
@@ -273,6 +278,9 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
 }
 
 - (void)publishButtonsAndMovement {
+    [self publishButtonsAndMovementCancelling:NO];
+}
+- (void)publishButtonsAndMovementCancelling:(BOOL)cancelled {
     theft4_touch_pad state = {.rx = _pad.rx, .ry = _pad.ry};
     CGPoint stickPosition = _stickOrigin;
     uint32_t pressed = 0;
@@ -303,7 +311,8 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
     if (!CGPointEqualToPoint(_stickKnob.center, stickPosition)) _stickKnob.center = stickPosition;
     [self setPressedControlsMask:pressed];
     _pad = state;
-    theft4_touch_store(_pad);
+    if (cancelled) theft4_touch_cancel(_pad);
+    else theft4_touch_store(_pad);
 }
 - (void)publishCamera {
     if (CGPointEqualToPoint(_lookDelta, CGPointZero)) {

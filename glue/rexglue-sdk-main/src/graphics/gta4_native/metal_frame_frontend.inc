@@ -857,9 +857,11 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       }
       const uint32_t fetch_mask=command.pipeline_state->vertex_shader_resource->used_texture_mask|
           (command.pipeline_state->pixel_shader_resource?command.pipeline_state->pixel_shader_resource->used_texture_mask:0);
-      for(uint32_t slot=0;slot<kTextureStageCount;++slot)if((fetch_mask&(1u<<slot))&&
-          command.textures[slot]&&command.textures[slot]->gpu_produced) {
-        if(!produced_fetch(NativeResourceView<NativeTextureResource>(command.textures[slot]).Share()))return false;
+      static_assert(kTextureStageCount < 32);
+      for(uint32_t slots=fetch_mask&((1u<<kTextureStageCount)-1);slots;slots&=slots-1) {
+        const uint32_t slot=std::countr_zero(slots);
+        if(command.textures[slot]&&command.textures[slot]->gpu_produced&&
+            !produced_fetch(NativeResourceView<NativeTextureResource>(command.textures[slot]).Share()))return false;
       }
       r::FrameDraw draw;if(!PrepareNativeMetalDraw(command,target,next,draw,error))return false;
       if(draw.capture) {
@@ -1154,10 +1156,21 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     // The Metal backend owns complete frame admission and returns its accepted
     // content journal. Per-draw source admission above still rejects malformed
     // title draws before they enter this plan; no frame-wide check is skipped.
-    if(!frame_backend_->Submit(plan,present.device!=0,error,&final))return false;
+    r::FrameQueueTiming queue_timing;
+    if(!frame_backend_->Submit(plan,present.device!=0,error,&final,light::current?&queue_timing:nullptr))return false;
+    if(light::current) {
+      auto& fields=light::current->sample.value;
+      fields[light::MetalPlanSequence]=queue_timing.sequence;
+      fields[light::MetalSlotWait]=queue_timing.slot_wait_ns;
+      fields[light::MetalDrawableWait]=queue_timing.drawable_wait_ns;
+      fields[light::MetalInFlight]=queue_timing.in_flight_limit;
+      fields[light::MetalCompletedPlan]=queue_timing.completed_sequence;
+      fields[light::MetalCompletedGpu]=queue_timing.completed_gpu_ns;
+      fields[light::MetalCompletedBuffers]=queue_timing.completed_buffers;
+    }
     submit_done=tick();
     std::erase_if(next.contents,[&](const auto& view){return retained.contains(view.surface);});
-    next.contents.insert(final.begin(),final.end());
+    next.contents.merge(final);
   }
   std::set<r::SurfaceKey> live;
   for(const auto& [id,record]:next.surfaces)live.insert(record.owner->key);

@@ -33,7 +33,9 @@ extern "C" {
 // Fields257-260: per-frame covered-bank uploads, actual CPU bytes written,
 // covered allocation bytes reserved, and bounded replay fallbacks.
 // Fields261-263: cumulative snapshot pages/objects and currently retained page bytes.
-enum { REX_LIGHT_FIELDS = 264 };
+// Fields264-270: Metal plan sequence, submission slot/drawable wait ns, queue
+// limit, latest completed plan sequence, its GPU ns and number reaped.
+enum { REX_LIGHT_FIELDS = 271 };
 typedef struct rex_light_sample { uint64_t value[REX_LIGHT_FIELDS]; } rex_light_sample;
 // Renderer-thread only; actual driver calls/publication, never pipeline hits.
 // Work outside a title frame is retained until the next recorded title frame.

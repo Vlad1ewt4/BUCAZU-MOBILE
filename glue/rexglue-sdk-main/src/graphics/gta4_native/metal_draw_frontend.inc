@@ -635,7 +635,9 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalDraw(
   r::FrameDraw result;
   const uint32_t used=state.vertex_shader_resource->used_texture_mask|
       (state.pixel_shader_resource?state.pixel_shader_resource->used_texture_mask:0);
-  for(uint32_t slot=0;slot<kTextureStageCount;++slot)if(used&(1u<<slot)) {
+  static_assert(kTextureStageCount < 32);
+  for(uint32_t slots=used&((1u<<kTextureStageCount)-1);slots;slots&=slots-1) {
+    const uint32_t slot=std::countr_zero(slots);
     r::HostFetch fetch;if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(command.textures[slot]),
         command.texture_fetches[slot],frame_state,fetch,error))return false;
     draw.fetches[slot].image=fetch.image;draw.fetches[slot].sampler=fetch.sampler;

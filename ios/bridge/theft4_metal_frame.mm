@@ -381,7 +381,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
       }
       for(const auto& command:pass.commands) {
         if(const auto* draw=std::get_if<render::FrameDraw>(&command))
-          for(const auto& v:draw->produced)if(v&&v->surface==target) {
+          for(const auto& v:draw->produced.Slots())if(v&&v->surface==target) {
             error="Framebuffer-only drawable cannot be sampled";return {};
           }
         if(const auto* host=render::GetHostDraw(command))
@@ -492,11 +492,12 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
         if(!impl_->draws.PrepareValidated(*item.capture,admitted.maximum_vertex,admitted.index_has_restart,draw,error,true)) {
           failed_preparation(item.capture->draw.pipeline.vertex.hash,item.capture->draw.pipeline.fragment.hash);continue;
         }
-        if(item.produced.HasViews()) {
+        const auto views=item.produced.Slots();
+        if(!views.empty()) {
           std::array<id<MTLTexture>,26> produced{};
           bool valid=true;
-          for(size_t slot=0;slot<produced.size();++slot)if(item.produced[slot]) {
-            produced[slot]=impl_->SampledView(*item.produced[slot],error);if(!produced[slot]){valid=false;break;}
+          for(size_t slot=0;slot<views.size();++slot)if(views[slot]) {
+            produced[slot]=impl_->SampledView(*views[slot],error);if(!produced[slot]){valid=false;break;}
           }
           if(!valid||!impl_->draws.BindProduced(*item.capture,produced,draw,error)) {
             failed_preparation(item.capture->draw.pipeline.vertex.hash,item.capture->draw.pipeline.fragment.hash);continue;
