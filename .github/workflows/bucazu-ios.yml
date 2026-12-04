@@ -199,8 +199,8 @@ jobs:
         run: |
           revision="$(cat dist/SOURCE_REVISION.txt)"
           tag="ios-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" dist/*.ipa dist/SHA256SUMS dist/SOURCE_REVISION.txt \
+          release_url="$(gh release create "$tag" dist/*.ipa dist/SHA256SUMS dist/SOURCE_REVISION.txt \
             --repo "$GITHUB_REPOSITORY" --target "$revision" --draft \
             --title "BUCAZU Mobile iOS candidate ${revision:0:7}" \
-            --notes "Internal iPhone test build. Full source revision and SHA-256 checksums are attached." \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --notes "Internal iPhone test build. Full source revision and SHA-256 checksums are attached.")"
+          printf '%s\n' "$release_url" | tee -a "$GITHUB_STEP_SUMMARY"
