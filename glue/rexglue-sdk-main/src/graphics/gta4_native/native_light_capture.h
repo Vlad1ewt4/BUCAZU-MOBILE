@@ -35,7 +35,10 @@ extern "C" {
 // Fields261-263: cumulative snapshot pages/objects and currently retained page bytes.
 // Fields264-270: Metal plan sequence, submission slot/drawable wait ns, queue
 // limit, latest completed plan sequence, its GPU ns and number reaped.
-enum { REX_LIGHT_FIELDS = 271 };
+// Fields271-278: static image cold preparations, wall ticks (including the
+// nested BC compatibility ticks), compatibility outcomes, and prepared bytes.
+// These describe CPU-side image packets; Metal upload may happen later.
+enum { REX_LIGHT_FIELDS = 279 };
 typedef struct rex_light_sample { uint64_t value[REX_LIGHT_FIELDS]; } rex_light_sample;
 // Renderer-thread only; actual driver calls/publication, never pipeline hits.
 // Work outside a title frame is retained until the next recorded title frame.

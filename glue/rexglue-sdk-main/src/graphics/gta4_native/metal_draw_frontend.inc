@@ -68,6 +68,8 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         native_metal_frame_->images.Touch(found);
         packet.fetch.image=found->second.owner;metadata=found->second.description;found->second.used=next_native_metal_sequence_;
       } else {
+        const light::Stage preparation(light::MetalStaticImageTicks);
+        light::Add(light::MetalStaticImageMisses,1);
         VkFormat format=ConvertTextureFormat(resource->info.format);
         if(format==VK_FORMAT_UNDEFINED||format==VK_FORMAT_D24_UNORM_S8_UINT||format==VK_FORMAT_D32_SFLOAT_S8_UINT)
           return reject("Metal static texture format unavailable");
@@ -91,7 +93,17 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
           theft4::astc::Input input{bc_format,resource->content_hash,resource->info.width+1,resource->info.height+1,payload,input_mips};
           const char* root=std::getenv("THEFT4_ASTC_PREPARATION_ROOT");
           theft4::astc::BackendPolicy policy{caps.bc_textures,astc,caps.astc_textures,true,root?std::filesystem::path(root):std::filesystem::path()};
-          if(!theft4::astc::PrepareForBackend(input,policy,prepared,&error))return false;
+          {
+            const light::Stage compatibility(light::MetalBcCompatibilityTicks);
+            if(!theft4::astc::PrepareForBackend(input,policy,prepared,&error))return false;
+          }
+          switch(prepared.outcome) {
+            case theft4::astc::PreparationOutcome::AstcCacheHit:light::Add(light::MetalAstcCacheHits,1);break;
+            case theft4::astc::PreparationOutcome::AstcEncoded:light::Add(light::MetalAstcEncodes,1);break;
+            case theft4::astc::PreparationOutcome::RgbaFallback:light::Add(light::MetalRgbaFallbacks,1);break;
+            case theft4::astc::PreparationOutcome::RgbaControl:light::Add(light::MetalRgbaConversions,1);break;
+            case theft4::astc::PreparationOutcome::BcDirect:break;
+          }
           if(prepared.storage!=theft4::astc::PayloadStorage::OriginalBc) {
             format=prepared.storage==theft4::astc::PayloadStorage::Astc4x4?VK_FORMAT_ASTC_4x4_UNORM_BLOCK:VK_FORMAT_R8G8B8A8_UNORM;
             converted_payload=std::move(prepared.converted.payload);
@@ -121,6 +133,7 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         // Move that allocation into the immutable packet before the upload.
         if(!converted_payload.empty())bytes->value=std::move(converted_payload);
         else bytes->value.assign(payload.begin(),payload.end());
+        light::Add(light::MetalStaticImageBytes,bytes->value.size());
         image->source=std::move(bytes);
         metadata=std::shared_ptr<NativeTextureImage>(std::move(description.image));metadata->source.reset();
         native_metal_frame_->images.Store(resource->generation,{NativeResourceView<NativeTextureResource>(resource).Share(),image,metadata,next_native_metal_sequence_});
