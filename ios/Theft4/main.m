@@ -725,6 +725,10 @@ static void bootEvent(void *context, const char *event) {
 #endif
 
 @implementation Theft4ViewController
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     [NSNotificationCenter.defaultCenter addObserver:self
@@ -968,6 +972,8 @@ static void bootEvent(void *context, const char *event) {
     if (!theft4_retail_mode() && diagnosticCapture && strcmp(diagnosticCapture, "1") == 0) _performanceCapture.on = YES;
     [_bringupOverlay refreshConfigurationSummary];
     _touchControls = [Theft4TouchControls new];
+    __weak typeof(self) hudOwner = self;
+    _touchControls.editLayout = ^{ [hudOwner openHUDEditor]; };
     _touchControls.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_touchControls];
     [NSLayoutConstraint activateConstraints:@[
@@ -2537,6 +2543,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Edit HUD Layout" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) { [self openHUDEditor]; }]];
+    if (_publicationCaptureActive || !_publicationCaptureURL) {
+        NSString *title = _publicationCaptureActive ? @"Save Performance Recording" : @"Record Performance";
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                if (self->_publicationCaptureActive) [self stopPublicationCapture];
+                else [self beginPublicationCapture];
+            }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Quit Game · Reopen to Main Menu"
         style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
             [self returnToLauncherDuringGame];

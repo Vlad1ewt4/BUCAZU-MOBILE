@@ -286,7 +286,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
         [&](const auto& record){retired_texture_views.insert(record.owner->key);});
   }
   if(!retired_texture_views.empty())
-    std::erase_if(native_metal_frame_->contents,[&](const auto& view){return retired_texture_views.contains(view.surface);});
+    for(const auto key:retired_texture_views)r::EraseSurfaceContents(native_metal_frame_->contents,key);
   retire_done=tick();
   native_metal_frame_->buffers.Sweep(512,[](const auto& entry){return entry.second.resource.expired();});
   native_metal_frame_->images.Sweep(128,[](const auto& entry){return entry.second.resource.expired();});
@@ -337,7 +337,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
   const uint32_t supported_samples=((caps.sample_counts&(1u<<1))?1u:0u)|
       ((caps.sample_counts&(1u<<2))?2u:0u)|((caps.sample_counts&(1u<<4))?4u:0u);
   const auto forget_contents=[&](r::SurfaceKey key) {
-    std::erase_if(next.contents,[&](const auto& view){return view.surface==key;});
+    r::EraseSurfaceContents(next.contents,key);
   };
   const r::UtilityAllocator utility_for=[&](std::string_view role,uint32_t width,uint32_t height,r::Format format)
       ->std::shared_ptr<const r::Surface> {
@@ -388,7 +388,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     }
     const auto bucket=std::pair{descriptor.handle,depth};
     for(uint64_t id:next.surface_buckets[bucket]) {
-      auto& record=next.surfaces.at(id);const auto& owner=record.owner;
+      const auto& record=next.surfaces.Read(id);const auto& owner=record.owner;
       if(SurfaceDescriptorsEqual(record.descriptor,descriptor)&&owner->width==width&&
          owner->height==height&&owner->samples==samples&&record.virtual_lifetime==virtual_lifetime&&record.is_reflection==is_reflection&&
          (!is_reflection||SameNativeReflectionRegistration(record.reflection,reflection))) {
@@ -408,15 +408,19 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     record.is_reflection=is_reflection;record.reflection=reflection;
     next.surface_buckets[bucket].push_back(owner->key.id);retain(owner);return owner;
   };
+  const auto placement_owner_of=[&](const GuestSurfaceView& view)
+      ->const NativeMetalFrameState::PlacementOwner* {
+    const auto it=next.placements.find(GetGuestPlacementKey(view));
+    if(it==next.placements.end())return nullptr;
+    const auto surface=std::as_const(next.surfaces).find(it->second.surface);
+    return surface!=next.surfaces.end()&&surface->second.materialized_serial==it->second.serial?
+        &it->second:nullptr;
+  };
   const auto placement_owner=[&](const SurfaceDescriptor& descriptor,bool depth)
       ->const NativeMetalFrameState::PlacementOwner* {
     if(FindNativeReflectionSurface(reflections,descriptor,depth))return nullptr;
-    GuestSurfaceView view;if(!DecodeGuestSurfaceView(descriptor,depth,view))return nullptr;
-    const auto it=next.placements.find(GetGuestPlacementKey(view));
-    if(it==next.placements.end())return nullptr;
-    const auto surface=next.surfaces.find(it->second.surface);
-    return surface!=next.surfaces.end()&&surface->second.materialized_serial==it->second.serial?
-        &it->second:nullptr;
+    GuestSurfaceView view;
+    return DecodeGuestSurfaceView(descriptor,depth,view)?placement_owner_of(view):nullptr;
   };
   const auto resolve_placement_owner=[&](const SurfaceDescriptor& descriptor,bool depth)
       ->const NativeMetalFrameState::PlacementOwner* {
@@ -426,7 +430,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     const NativeMetalFrameState::PlacementOwner* latest=nullptr;
     for(const auto& [key,writer]:next.placements) {
       if(!NativeResolveSameRowLayout(key,requested))continue;
-      const auto found=next.surfaces.find(writer.surface);
+      const auto found=std::as_const(next.surfaces).find(writer.surface);
       if(found==next.surfaces.end()||found->second.is_reflection||
          found->second.materialized_serial!=writer.serial)continue;
       if(!latest||writer.serial>latest->serial)latest=&writer;
@@ -452,7 +456,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     }
   };
   const auto prepare_surface=[&](const std::shared_ptr<const r::Surface>& surface) {
-    auto& record=next.surfaces.at(surface->key.id);
+    const auto& record=next.surfaces.Read(surface->key.id);
     if(record.is_reflection)return true;
     const bool depth=r::SupportsAspect(surface->format,r::Aspect::Depth);
     GuestSurfaceView view;
@@ -460,7 +464,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     if(storage==NativeSurfaceStorage::PrivateTarget)return true;
     if(storage==NativeSurfaceStorage::Invalid||!DecodeGuestSurfaceView(record.descriptor,depth,view))
       return reject("Metal attachment storage descriptor invalid");
-    const auto* current=placement_owner(record.descriptor,depth);
+    const auto* current=placement_owner_of(view);
     if(!current) {forget_contents(surface->key);return true;}
     if(current->surface==surface->key.id)return true;
     // Save before retargeting the map. Both allocations remain retained by this
@@ -500,7 +504,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       r::Attachment attachment;attachment.view=output_view;attachment.load=r::Load::Clear;attachment.store=r::Store::Store;
       r::Pass pass;pass.colors[0]=attachment;pass.commands.push_back(std::move(draw));r::AppendPass(*plan,std::move(pass));
     }
-    next.contents.insert(output_view);record.materialized_serial=writer.serial;
+    next.contents.insert(output_view);next.surfaces.at(surface->key.id).materialized_serial=writer.serial;
     next.placements[GetGuestPlacementKey(view)]={surface->key.id,writer.serial,view};return true;
   };
   const auto sample_override_for=[&](const NativeCommand& command) {
@@ -867,7 +871,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       if(draw.capture) {
         for(uint32_t i=0;i<kRenderTargetCount;++i)if(pass.colors[i]) {
           const auto& attachment=*pass.colors[i];
-          const auto surface=next.surfaces.at(attachment.view.surface.id).owner;
+          const auto surface=next.surfaces.Read(attachment.view.surface.id).owner;
           if(attachment.load==r::Load::Clear)next.contents.insert(attachment.view);
           if(attachment.load==r::Load::Clear||NativeColorWriteMaskForTarget(target.color_write_mask,i))claim(surface);
         }
@@ -881,7 +885,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
           next.contents.insert(attachment->view);
         if(pass.depth&&(writes_depth||writes_stencil||pass.depth->load==r::Load::Clear||
                         (pass.stencil&&pass.stencil->load==r::Load::Clear)))
-          claim(next.surfaces.at(pass.depth->view.surface.id).owner);
+          claim(next.surfaces.Read(pass.depth->view.surface.id).owner);
         r::AppendPass(*plan,std::move(pass)).commands.emplace_back(std::move(draw));
       }
       return true;
@@ -1169,8 +1173,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       fields[light::MetalCompletedBuffers]=queue_timing.completed_buffers;
     }
     submit_done=tick();
-    std::erase_if(next.contents,[&](const auto& view){return retained.contains(view.surface);});
-    next.contents.merge(final);
+    r::ReplaceDeclaredSurfaceContents(next.contents,final,plan->surfaces);
   }
   std::set<r::SurfaceKey> live;
   for(const auto& [id,record]:next.surfaces)live.insert(record.owner->key);

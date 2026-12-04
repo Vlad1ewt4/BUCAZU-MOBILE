@@ -284,6 +284,31 @@ const Surface* FindSurface(const FramePlan& f,SurfaceKey key) {
   for(const auto& s:f.surfaces)if(s&&s->key==key)return s.get();
   return nullptr;
 }
+void EraseSurfaceContents(SurfaceContents& contents,SurfaceKey key) {
+  const auto first=contents.lower_bound(SurfaceView{key});
+  auto last=first;
+  while(last!=contents.end()&&last->surface==key)++last;
+  contents.erase(first,last);
+}
+void ReplaceDeclaredSurfaceContents(SurfaceContents& current,const SurfaceContents& accepted,
+                                   std::span<const std::shared_ptr<const Surface>> declared) {
+  // Admission returns only declared allocations. Keep the existing nodes for
+  // views that are still defined, and leave all other generations untouched.
+  for(const auto& surface:declared) {
+    const auto key=surface->key;
+    auto existing=current.lower_bound(SurfaceView{key});
+    auto next=accepted.lower_bound(SurfaceView{key});
+    const auto belongs=[&](auto i){return i!=current.end()&&i->surface==key;};
+    for(;next!=accepted.end()&&next->surface==key;++next) {
+      while(belongs(existing)&&*existing<*next)existing=current.erase(existing);
+      if(belongs(existing)&&*existing==*next)++existing;
+      else current.emplace_hint(existing,*next);
+    }
+    const auto first=existing;
+    while(belongs(existing))++existing;
+    current.erase(first,existing);
+  }
+}
 bool FrameSurfaceIndex::Build(const FramePlan& frame) {
   Clear();
   surfaces_.reserve(frame.surfaces.size());

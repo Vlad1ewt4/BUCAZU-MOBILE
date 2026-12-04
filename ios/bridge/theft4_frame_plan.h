@@ -215,6 +215,9 @@ void AnalyzeFrameAttachments(const FramePlan&,FrameAttachmentAnalysis&,
 std::optional<ImageCopy> IdentityResolveCopy(const FramePlan&,const Pass&,
                                              const FrameSurfaceIndex* index=nullptr);
 using SurfaceContents=std::set<SurfaceView>;
+void ReplaceDeclaredSurfaceContents(SurfaceContents& current,const SurfaceContents& accepted,
+                                    std::span<const std::shared_ptr<const Surface>> declared);
+void EraseSurfaceContents(SurfaceContents&,SurfaceKey);
 const Surface* FindSurface(const FramePlan&,SurfaceKey);
 uint32_t SurfaceSlices(const Surface&);
 bool SupportsAspect(Format,Aspect);

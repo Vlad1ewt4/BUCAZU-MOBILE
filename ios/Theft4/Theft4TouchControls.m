@@ -1,13 +1,9 @@
-// Analog math adapted from XeniOS touch_input_resolver.cc, copyright 2026 Ben
-// Vanik. BSD-3-Clause; see bundled XeniOS-Touch-LICENSE.txt.
 #import "Theft4TouchControls.h"
 #import "Theft4HUDSettings.h"
 #import <QuartzCore/QuartzCore.h>
-#include <math.h>
 #include "theft4_touch_input.h"
-#include "theft4_touch_layout.h"
 
-static const uint16_t buttons[Theft4TouchControlCount] = {
+static const uint16_t gameButtons[Theft4TouchControlCount] = {
     [Theft4TouchBack] = 0x20, [Theft4TouchStart] = 0x10,
     [Theft4TouchLB] = 0x100, [Theft4TouchRB] = 0x200,
     [Theft4TouchY] = 0x8000, [Theft4TouchX] = 0x4000,
@@ -17,7 +13,6 @@ static const uint16_t buttons[Theft4TouchControlCount] = {
     [Theft4TouchL3] = 0x40, [Theft4TouchR3] = 0x80,
 };
 static const NSInteger cameraCapture = -1;
-static const CGFloat buttonReleaseMargin = 10;
 static NSString *const hudContextChanged = @"Theft4HUDContextChanged";
 
 static void NotifyContextChanged(void) {
@@ -26,39 +21,32 @@ static void NotifyContextChanged(void) {
     });
 }
 
-static CGRect UIKitTouchRect(Theft4TouchRect rect, CGPoint origin) {
+static CGRect ViewRect(Theft4TouchRect rect, CGPoint origin) {
     return CGRectMake(origin.x + rect.x, origin.y + rect.y, rect.width, rect.height);
 }
 
-static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
-    return CGRectInset(frame, -MAX(margin, (44 - CGRectGetWidth(frame)) * .5),
-                              -MAX(margin, (44 - CGRectGetHeight(frame)) * .5));
+static CGRect HitRect(CGRect frame, CGFloat minimum) {
+    return CGRectInset(frame, -MAX(0, (minimum - CGRectGetWidth(frame)) * .5),
+                              -MAX(0, (minimum - CGRectGetHeight(frame)) * .5));
 }
 
-@interface Theft4TouchControls () {
-    NSMutableArray<UILabel *> *_labels;
+@implementation Theft4TouchControls {
+    NSArray<UIButton *> *_controls;
     NSMapTable<UITouch *, NSNumber *> *_captures;
     UITouch *_movementTouch, *_cameraTouch;
-    UIView *_stickKnob;
-    UIColor *_idleFill, *_pressedFill;
-    uint32_t _pressedControls;
-    theft4_touch_pad _pad;
-    NSTimer *_lookTimer;
-    CGPoint _lookDelta;
-    CFTimeInterval _lastTick;
-    CGRect _lastBounds;
-    UIEdgeInsets _lastInsets;
-    CGRect _stickOrigins;
-    CGPoint _stickHome, _stickOrigin, _movementAnchor;
-    CGFloat _touchMargin;
+    UIView *_knob;
+    UIImpactFeedbackGenerator *_feedback;
+    uint32_t _pressed, _visible;
+    CGRect _safeArea, _movementArea, _stickOrigins;
+    CGPoint _stickHome, _stickOrigin, _movementOrigin, _lastCameraPoint;
     Theft4HUDContext _context;
     Theft4HUDProfile _profile;
-    BOOL _layoutDirty;
+    Theft4TouchLayout _layout;
+    BOOL _expanded, _dirty;
 }
-@end
 
-@implementation Theft4TouchControls
 @synthesize hudSettings = _hudSettings;
+
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.multipleTouchEnabled = YES;
@@ -66,81 +54,79 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
         self.accessibilityIdentifier = @"game.touchControls";
         _hudSettings = [Theft4HUDSettings loadSettings];
         _profile = [_hudSettings profileForContext:Theft4HUDOnFoot];
-        _layoutDirty = YES;
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(hudContextChanged:)
-                                                   name:hudContextChanged object:nil];
+        _dirty = YES;
         _captures = [NSMapTable strongToStrongObjectsMapTable];
-        _labels = [NSMutableArray new];
-        _idleFill = [UIColor colorWithRed:.055 green:.085 blue:.11 alpha:.68];
-        _pressedFill = [UIColor colorWithRed:.08 green:.43 blue:.50 alpha:.95];
+        NSMutableArray<UIButton *> *controls = [NSMutableArray arrayWithCapacity:Theft4TouchControlCount];
         for (NSInteger i = 0; i < Theft4TouchControlCount; ++i) {
-            UILabel *label = [UILabel new];
-            label.textAlignment = NSTextAlignmentCenter;
-            label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-            label.numberOfLines = 2;
-            label.adjustsFontSizeToFitWidth = YES;
-            label.textColor = UIColor.whiteColor;
-            label.backgroundColor = _idleFill;
-            label.layer.borderColor = [UIColor colorWithWhite:1 alpha:.5].CGColor;
-            label.layer.borderWidth = 1;
-            label.userInteractionEnabled = NO;
-            [_labels addObject:label];
-            [self addSubview:label];
+            UIButton *control = [UIButton buttonWithType:UIButtonTypeSystem];
+            control.userInteractionEnabled = NO;
+            control.isAccessibilityElement = NO;
+            [controls addObject:control];
+            [self addSubview:control];
         }
-        _stickKnob = [UIView new];
-        _stickKnob.userInteractionEnabled = NO;
-        _stickKnob.backgroundColor = [UIColor colorWithWhite:.84 alpha:.70];
-        [self addSubview:_stickKnob];
+        _controls = [controls copy];
+        _knob = [UIView new];
+        _knob.userInteractionEnabled = NO;
+        _knob.backgroundColor = [UIColor colorWithRed:.69 green:.91 blue:.85 alpha:.82];
+        [self addSubview:_knob];
+        _feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(contextChanged:)
+                                                   name:hudContextChanged object:nil];
     }
     return self;
 }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (!_layoutDirty && CGRectEqualToRect(_lastBounds, self.bounds) &&
-        UIEdgeInsetsEqualToEdgeInsets(_lastInsets, self.safeAreaInsets)) return;
-    _layoutDirty = NO;
-    [self releaseAllTouches];
-    _lastBounds = self.bounds;
-    _lastInsets = self.safeAreaInsets;
-    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
-    Theft4TouchLayout layout = theft4_hud_layout(area.size.width, area.size.height, _context, &_profile);
-    for (NSInteger i = 0; i < Theft4TouchControlCount; ++i) {
-        CGRect frame = UIKitTouchRect(layout.controls[i], area.origin);
-        UILabel *label = _labels[i];
-        label.frame = frame;
-        label.text = i == Theft4TouchMove ? nil : Theft4HUDControlTitle(_context, (Theft4TouchControl)i);
-        label.alpha = _profile.opacity;
-        BOOL round = i == Theft4TouchMove || (i >= Theft4TouchY && i <= Theft4TouchA);
-        label.layer.cornerRadius = CGRectGetHeight(frame) * (round ? .5 : .29);
-        label.font = [UIFont systemFontOfSize:MAX(1, MIN(15, CGRectGetHeight(frame) * .30))
-                                        weight:UIFontWeightSemibold];
-    }
-    _stickOrigins = UIKitTouchRect(layout.stickOrigins, area.origin);
-    _touchMargin = layout.touchMargin;
-    _stickHome = _labels[Theft4TouchMove].center;
-    _stickOrigin = _stickHome;
-    CGFloat diameter = layout.controls[Theft4TouchMove].width * .38;
-    _stickKnob.bounds = CGRectMake(0, 0, diameter, diameter);
-    _stickKnob.layer.cornerRadius = diameter / 2;
-    _stickKnob.center = _stickHome;
-    _stickKnob.alpha = _profile.opacity;
+
+- (void)updateVisibility {
+    _visible = theft4_hud_visible(_layout, _expanded);
+    for (NSInteger i = 0; i < Theft4TouchControlCount; ++i)
+        _controls[i].hidden = (_visible & (UINT32_C(1) << i)) == 0;
+    _knob.hidden = _controls[Theft4TouchMove].hidden;
+    Theft4HUDConfigureControl(_controls[Theft4TouchMore], _context, Theft4TouchMore, _expanded);
 }
 
-- (void)refreshHUDProfile {
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGRect safe = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    if (!_dirty && CGRectEqualToRect(safe, _safeArea)) return;
+    [self releaseAllTouches];
+    _safeArea = safe;
+    _dirty = NO;
+    _layout = theft4_hud_layout(safe.size.width, safe.size.height, _context, &_profile);
+    for (NSInteger i = 0; i < Theft4TouchControlCount; ++i) {
+        UIButton *control = _controls[i];
+        control.frame = ViewRect(_layout.controls[i], safe.origin);
+        control.alpha = _profile.opacity;
+        Theft4HUDConfigureControl(control, _context, (Theft4TouchControl)i, _expanded);
+        Theft4HUDPaintControl(control, _context, (Theft4TouchControl)i, NO);
+    }
+    _movementArea = ViewRect(_layout.movementArea, safe.origin);
+    _stickOrigins = ViewRect(_layout.stickOrigins, safe.origin);
+    _stickHome = _controls[Theft4TouchMove].center;
+    _stickOrigin = _stickHome;
+    const CGFloat diameter = _controls[Theft4TouchMove].bounds.size.width * .35;
+    _knob.bounds = CGRectMake(0, 0, diameter, diameter);
+    _knob.layer.cornerRadius = diameter * .5;
+    _knob.center = _stickHome;
+    _knob.alpha = _profile.opacity * .65;
+    [self updateVisibility];
+}
+
+- (void)refreshProfile {
     [self releaseAllTouches];
     _context = theft4_touch_context();
     _profile = [_hudSettings profileForContext:_context];
-    _layoutDirty = YES;
+    _expanded = NO;
+    _dirty = YES;
     [self setNeedsLayout];
 }
 
-- (void)hudContextChanged:(NSNotification *)notification {
-    if (_active && _context != theft4_touch_context()) [self refreshHUDProfile];
+- (void)contextChanged:(NSNotification *)notification {
+    if (_active && _context != theft4_touch_context()) [self refreshProfile];
 }
 
 - (void)setHudSettings:(Theft4HUDSettings *)settings {
     _hudSettings = settings;
-    [self refreshHUDProfile];
+    [self refreshProfile];
 }
 
 - (void)setActive:(BOOL)active {
@@ -148,191 +134,195 @@ static CGRect ButtonTouchRect(CGRect frame, CGFloat margin) {
     _active = active;
     self.hidden = !active;
     theft4_touch_observe_context(active ? NotifyContextChanged : NULL);
-    if (active) [self refreshHUDProfile];
+    if (active) [self refreshProfile];
     else [self releaseAllTouches];
 }
 
-- (void)stopLookSampling {
-    [_lookTimer invalidate];
-    _lookTimer = nil;
-    _lookDelta = CGPointZero;
-    _pad.rx = _pad.ry = 0;
+- (void)paintPressed:(uint32_t)pressed {
+    uint32_t changed = _pressed ^ pressed;
+    while (changed) {
+        const unsigned control = (unsigned)__builtin_ctz(changed);
+        Theft4HUDPaintControl(_controls[control], _context, (Theft4TouchControl)control,
+                              (pressed & (UINT32_C(1) << control)) != 0);
+        changed &= changed - 1;
+    }
+    _pressed = pressed;
 }
 
-- (void)startLookSampling {
-    if (_lookTimer || CGPointEqualToPoint(_lookDelta, CGPointZero)) return;
-    _lastTick = CACurrentMediaTime();
-    __weak Theft4TouchControls *weakSelf = self;
-    _lookTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES
-        block:^(NSTimer *timer) { [weakSelf publishCamera]; }];
-    [NSRunLoop.mainRunLoop addTimer:_lookTimer forMode:NSRunLoopCommonModes];
+- (void)resetStick {
+    _stickOrigin = _stickHome;
+    _controls[Theft4TouchMove].center = _stickHome;
+    _knob.center = _stickHome;
+    _knob.alpha = _profile.opacity * .65;
 }
 
 - (void)releaseAllTouches {
     [_captures removeAllObjects];
-    _movementTouch = nil;
-    _cameraTouch = nil;
-    [self stopLookSampling];
-    _pad = (theft4_touch_pad){0};
+    _movementTouch = _cameraTouch = nil;
     theft4_touch_reset();
-    _stickOrigin = _stickHome;
-    _labels[Theft4TouchMove].center = _stickHome;
-    _stickKnob.center = _stickHome;
-    [self setPressedControlsMask:0];
+    [self resetStick];
+    [self paintPressed:0];
 }
 
 - (NSInteger)buttonAtPoint:(CGPoint)point {
-    NSInteger nearest = cameraCapture;
-    CGFloat bestDistance = CGFLOAT_MAX;
-    BOOL nearestContains = NO;
-    for (NSInteger i = Theft4TouchBack; i < Theft4TouchControlCount; ++i) {
-        CGRect frame = _labels[i].frame;
-        BOOL contains = CGRectContainsPoint(frame, point);
-        if (!contains && (nearestContains || !CGRectContainsPoint(ButtonTouchRect(frame, _touchMargin), point))) continue;
-        CGFloat dx = point.x - CGRectGetMidX(frame), dy = point.y - CGRectGetMidY(frame);
-        CGFloat distance = dx * dx + dy * dy;
-        if ((contains && !nearestContains) || distance < bestDistance) {
-            nearest = i;
-            bestDistance = distance;
-            nearestContains = contains;
+    NSInteger best = cameraCapture;
+    BOOL insideBest = NO;
+    CGFloat distanceBest = CGFLOAT_MAX;
+    uint32_t visible = _visible & ~theft4_hud_bit(Theft4TouchMove);
+    while (visible) {
+        const unsigned i = (unsigned)__builtin_ctz(visible);
+        visible &= visible - 1;
+        const CGRect frame = _controls[i].frame;
+        const BOOL inside = CGRectContainsPoint(frame, point);
+        const CGFloat minimum = (i == Theft4TouchStart || i >= Theft4TouchMore) ? 32 : 44;
+        if (!inside && (insideBest || !CGRectContainsPoint(HitRect(frame, minimum), point))) continue;
+        const CGFloat dx = point.x - CGRectGetMidX(frame), dy = point.y - CGRectGetMidY(frame);
+        const CGFloat distance = dx * dx + dy * dy;
+        if ((inside && !insideBest) || (inside == insideBest && distance < distanceBest)) {
+            best = i;
+            distanceBest = distance;
+            insideBest = inside;
         }
     }
-    return nearest;
+    return best;
+}
+
+- (void)toggleExtras {
+    _expanded = !_expanded;
+    [self updateVisibility];
+    if (_expanded) return;
+    for (UITouch *touch in _captures.keyEnumerator.allObjects) {
+        const NSInteger control = [_captures objectForKey:touch].integerValue;
+        if (control < 0 || (_visible & (UINT32_C(1) << control))) continue;
+        if (touch == _movementTouch) { _movementTouch = nil; [self resetStick]; }
+        if (touch == _cameraTouch) { _cameraTouch = nil; theft4_touch_cancel_look(); }
+        [_captures removeObjectForKey:touch];
+    }
+    [self publishPadCancelled:YES];
+}
+
+- (void)beginMovement:(UITouch *)touch at:(CGPoint)point {
+    _movementTouch = touch;
+    _movementOrigin = point;
+    _stickOrigin = CGPointMake(
+        MAX(CGRectGetMinX(_stickOrigins), MIN(CGRectGetMaxX(_stickOrigins), point.x)),
+        MAX(CGRectGetMinY(_stickOrigins), MIN(CGRectGetMaxY(_stickOrigins), point.y)));
+    _controls[Theft4TouchMove].center = _stickOrigin;
+    _knob.alpha = _profile.opacity;
+}
+
+- (void)beginCamera:(UITouch *)touch at:(CGPoint)point {
+    _cameraTouch = touch;
+    _lastCameraPoint = point;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_active) return;
-    if (_context != theft4_touch_context()) [self refreshHUDProfile];
-    if (_layoutDirty) [self layoutIfNeeded];
+    if (_context != theft4_touch_context()) [self refreshProfile];
+    if (_dirty) [self layoutIfNeeded];
     for (UITouch *touch in touches) {
-        CGPoint p = [touch locationInView:self];
-        NSInteger capture = [self buttonAtPoint:p];
-        if (capture == cameraCapture) {
-            CGFloat radius = _labels[Theft4TouchMove].bounds.size.width * .5;
-            if (CGRectContainsPoint(CGRectInset(_stickOrigins, -radius, -radius), p)) {
-                if (_movementTouch) continue;
-                _movementTouch = touch;
-                _movementAnchor = p;
-                _stickOrigin = CGPointMake(MAX(CGRectGetMinX(_stickOrigins), MIN(CGRectGetMaxX(_stickOrigins), p.x)),
-                                           MAX(CGRectGetMinY(_stickOrigins), MIN(CGRectGetMaxY(_stickOrigins), p.y)));
-                _labels[Theft4TouchMove].center = _stickOrigin;
-                capture = Theft4TouchMove;
-            } else {
-                if (_cameraTouch) continue;
-                _cameraTouch = touch;
-            }
+        const CGPoint point = [touch locationInView:self];
+        NSInteger control = [self buttonAtPoint:point];
+        if (control == Theft4TouchSettings) {
+            [self releaseAllTouches];
+            if (self.editLayout) self.editLayout();
+            return;
         }
-        [_captures setObject:@(capture) forKey:touch];
+        if (control == Theft4TouchMore) {
+            [self toggleExtras];
+            continue;
+        }
+        if (control == cameraCapture) {
+            if ((_visible & theft4_hud_bit(Theft4TouchMove)) && CGRectContainsPoint(_movementArea, point)) {
+                if (_movementTouch) continue;
+                [self beginMovement:touch at:point];
+                control = Theft4TouchMove;
+            } else {
+                if (!theft4_hud_uses_camera(_context) || _cameraTouch) continue;
+                [self beginCamera:touch at:point];
+            }
+        } else {
+            if (_context == Theft4HUDOnFoot && !_cameraTouch &&
+                (control == Theft4TouchRT || control == Theft4TouchLT)) [self beginCamera:touch at:point];
+            [_feedback impactOccurredWithIntensity:.45];
+        }
+        [_captures setObject:@(control) forKey:touch];
     }
-    [self publishButtonsAndMovement];
+    [self publishPadCancelled:NO];
 }
+
+- (void)lookToPoint:(CGPoint)point {
+    const double gain = _profile.camera / 18;
+    theft4_touch_add_look((point.x - _lastCameraPoint.x) * gain,
+                         (_lastCameraPoint.y - point.y) * gain);
+    _lastCameraPoint = point;
+}
+
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_active) return;
-    BOOL movedPad = NO;
-    for (UITouch *touch in touches) {
-        NSNumber *capture = [_captures objectForKey:touch];
-        if (!capture) continue;
-        if (capture.integerValue == cameraCapture) {
-            CGPoint p = [touch locationInView:self], previous = [touch previousLocationInView:self];
-            _lookDelta.x += p.x - previous.x;
-            _lookDelta.y += p.y - previous.y;
-        } else {
-            movedPad = YES;
-        }
-    }
-    if (movedPad) [self publishButtonsAndMovement];
-    [self startLookSampling];
+    if (_cameraTouch && [touches containsObject:_cameraTouch])
+        [self lookToPoint:[_cameraTouch locationInView:self]];
+    if (_movementTouch && [touches containsObject:_movementTouch]) [self publishPadCancelled:NO];
 }
+
 - (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
     if (!_active) return;
     for (UITouch *touch in touches) {
         if (touch == _cameraTouch) {
+            if (cancelled) theft4_touch_cancel_look();
+            else [self lookToPoint:[touch locationInView:self]];
             _cameraTouch = nil;
-            [self stopLookSampling];
         }
         if (touch == _movementTouch) {
             _movementTouch = nil;
-            _stickOrigin = _stickHome;
-            _labels[Theft4TouchMove].center = _stickHome;
+            [self resetStick];
         }
         [_captures removeObjectForKey:touch];
     }
-    [self publishButtonsAndMovementCancelling:cancelled];
+    [self publishPadCancelled:cancelled];
 }
+
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self finishTouches:touches cancelled:NO];
 }
+
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self finishTouches:touches cancelled:YES];
 }
-- (void)setPressedControlsMask:(uint32_t)pressed {
-    uint32_t changed = _pressedControls ^ pressed;
-    for (NSInteger i = 0; changed != 0 && i < Theft4TouchControlCount; ++i) {
-        uint32_t bit = 1u << i;
-        if (changed & bit) {
-            _labels[i].backgroundColor = (pressed & bit) ? _pressedFill : _idleFill;
-            changed &= ~bit;
-        }
+
+- (void)publishPadCancelled:(BOOL)cancelled {
+    theft4_touch_pad state = {0};
+    uint32_t pressed = 0;
+    for (UITouch *touch in _captures) {
+        const NSInteger i = [_captures objectForKey:touch].integerValue;
+        if (i < 0) continue;
+        pressed |= UINT32_C(1) << i;
+        state.buttons |= gameButtons[i];
+        if (i == Theft4TouchLT) state.left_trigger = 255;
+        if (i == Theft4TouchRT) state.right_trigger = 255;
     }
-    _pressedControls = pressed;
+    if (_movementTouch) {
+        const CGPoint point = [_movementTouch locationInView:self];
+        const double radius = MAX(1, _controls[Theft4TouchMove].bounds.size.width * .5);
+        const double x = (point.x - _movementOrigin.x) / radius;
+        const double y = (_movementOrigin.y - point.y) / radius;
+        const double length = hypot(x, y);
+        const double strength = fmax(0, fmin(1, (length - .13) / .87) * _profile.movement);
+        const double gain = length > 0 ? fmin(1, strength) / length : 0;
+        state.lx = (int16_t)lround(x * gain * 32767);
+        state.ly = (int16_t)lround(y * gain * 32767);
+        const double travel = radius * .63 / fmax(1, length);
+        _knob.center = CGPointMake(_stickOrigin.x + x * travel, _stickOrigin.y - y * travel);
+    }
+    [self paintPressed:pressed];
+    if (cancelled) theft4_touch_cancel(state);
+    else theft4_touch_store(state);
 }
 
-- (void)publishButtonsAndMovement {
-    [self publishButtonsAndMovementCancelling:NO];
-}
-- (void)publishButtonsAndMovementCancelling:(BOOL)cancelled {
-    theft4_touch_pad state = {.rx = _pad.rx, .ry = _pad.ry};
-    CGPoint stickPosition = _stickOrigin;
-    uint32_t pressed = 0;
-    CGFloat releaseMargin = MAX(buttonReleaseMargin, _touchMargin);
-    for (UITouch *touch in _captures) {
-        NSInteger i = [[_captures objectForKey:touch] integerValue];
-        if (i < 0) continue;
-        CGPoint p = [touch locationInView:self];
-        if (i == Theft4TouchMove) {
-            CGFloat radius = MAX(1, _labels[Theft4TouchMove].bounds.size.width * .48);
-            CGFloat x = (p.x - _movementAnchor.x) / radius;
-            CGFloat y = (_movementAnchor.y - p.y) / radius;
-            CGFloat magnitude = hypot(x, y);
-            CGFloat strength = MIN(1, MAX(0, (magnitude - .14) / .86));
-            if (magnitude > 0) { x = x / magnitude * strength; y = y / magnitude * strength; }
-            const double gain = strength > 0 ? MIN(_profile.movement, 1 / strength) : 0;
-            state.lx = (int16_t)lround(x * gain * 32767);
-            state.ly = (int16_t)lround(y * gain * 32767);
-            stickPosition = CGPointMake(_stickOrigin.x + x * radius * .65, _stickOrigin.y - y * radius * .65);
-            pressed |= 1u << Theft4TouchMove;
-        } else if (CGRectContainsPoint(ButtonTouchRect(_labels[i].frame, releaseMargin), p)) {
-            state.buttons |= buttons[i];
-            if (i == Theft4TouchLT) state.left_trigger = 255;
-            if (i == Theft4TouchRT) state.right_trigger = 255;
-            pressed |= 1u << i;
-        }
-    }
-    if (!CGPointEqualToPoint(_stickKnob.center, stickPosition)) _stickKnob.center = stickPosition;
-    [self setPressedControlsMask:pressed];
-    _pad = state;
-    if (cancelled) theft4_touch_cancel(_pad);
-    else theft4_touch_store(_pad);
-}
-- (void)publishCamera {
-    if (CGPointEqualToPoint(_lookDelta, CGPointZero)) {
-        [self stopLookSampling];
-        theft4_touch_store(_pad);
-        return;
-    }
-    CFTimeInterval now = CACurrentMediaTime();
-    double elapsed = MAX(1.0 / 240.0, now - _lastTick);
-    _lastTick = now;
-    // Normalize swipe distance to a 60 Hz sample, independent of touch delivery.
-    double scale = _profile.camera / (18.0 * elapsed * 60.0);
-    _pad.rx = (int16_t)lround(MAX(-1, MIN(1, _lookDelta.x * scale)) * 32767);
-    _pad.ry = (int16_t)lround(MAX(-1, MIN(1, -_lookDelta.y * scale)) * 32767);
-    _lookDelta = CGPointZero;
-    theft4_touch_store(_pad);
-}
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    if (_active) theft4_touch_observe_context(NULL);
-    [_lookTimer invalidate];
+    if (_active) {
+        theft4_touch_observe_context(NULL);
+        theft4_touch_reset();
+    }
 }
-@end

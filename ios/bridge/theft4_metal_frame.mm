@@ -75,9 +75,7 @@ struct FrameAdapter::Impl {
       draws(r,reuse?budget-FrameUploadPool::Budget(budget):budget),uploads(r,FrameUploadPool::Budget(budget)),
       reuse_frame_uploads(reuse),host(r),maximum_resolve_specializations(std::min(maximum,size_t(128))){}
   void Forget(render::SurfaceKey key) {
-    auto first=contents.lower_bound(render::SurfaceView{key});
-    auto last=first;while(last!=contents.end()&&last->surface==key)++last;
-    contents.erase(first,last);
+    render::EraseSurfaceContents(contents,key);
   }
   bool Ensure(const std::shared_ptr<const render::Surface>& s,id<MTLTexture> external,std::string& error) {
     if(external && (external.device!=renderer.Device()||external.textureType!=MTLTextureType2D||external.sampleCount!=1||
@@ -514,8 +512,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   }
   if(drawable&&!frame.Present(drawable,error))return {};
   auto receipt=frame.Submit(error);if(!receipt)return {};
-  for(const auto& surface:plan->surfaces)impl_->Forget(surface->key);
-  impl_->contents.insert(final.begin(),final.end());
+  render::ReplaceDeclaredSurfaceContents(impl_->contents,final,plan->surfaces);
   if constexpr(Diagnostics) {
   const auto ended=clock_now();const auto after_resources=ImmutableStats();
   const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};

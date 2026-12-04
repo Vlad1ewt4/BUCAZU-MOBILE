@@ -69,41 +69,51 @@ void CheckGuestContexts() {
 }
 
 int main() {
-    // Safe rectangles after insets for compact, landscape phone and tablet
-    // layouts, plus a narrow layout during an orientation transition.
     const double sizes[][2] = {{568, 300}, {750, 369}, {838, 402}, {1180, 799}, {320, 568}};
+    auto profile = theft4_hud_default_profile();
     for (const auto& size : sizes) {
-        const auto layout = theft4_touch_layout(size[0], size[1]);
-        const auto& stick = layout.controls[Theft4TouchMove];
-        const auto& origins = layout.stickOrigins;
-        const auto travel = Theft4TouchRect{origins.x - stick.width * .5, origins.y - stick.height * .5,
-                                            origins.width + stick.width, origins.height + stick.height};
-        CheckInside(origins, size[0], size[1]);
-        CheckInside(travel, size[0], size[1]);
-        for (int i = 0; i < Theft4TouchControlCount; ++i) {
-            CheckInside(layout.controls[i], size[0], size[1]);
-            if (i != Theft4TouchMove) assert(!Overlaps(travel, layout.controls[i]));
-            for (int j = 0; j < i; ++j) assert(!Overlaps(layout.controls[i], layout.controls[j]));
+        for (int c = 0; c < Theft4HUDContextCount; ++c) {
+            const auto context = static_cast<Theft4HUDContext>(c);
+            const auto layout = theft4_hud_layout(size[0], size[1], context, &profile);
+            const uint32_t primary = theft4_hud_visible(layout, false);
+            assert(primary & theft4_hud_bit(Theft4TouchMore));
+            assert(primary & theft4_hud_bit(Theft4TouchStart));
+            assert(!(primary & theft4_hud_bit(Theft4TouchSettings)));
+            assert(bool(primary & theft4_hud_bit(Theft4TouchMove)) == theft4_hud_uses_camera(context));
+            assert(theft4_hud_visible(layout, true) == (1u << Theft4TouchControlCount) - 1);
+            assert(primary != theft4_hud_visible(layout, true));
+            CheckInside(layout.stickOrigins, size[0], size[1]);
+            CheckInside(layout.movementArea, size[0], size[1]);
+            for (int i = 0; i < Theft4TouchControlCount; ++i) {
+                CheckInside(layout.controls[i], size[0], size[1]);
+                for (int j = 0; j < i; ++j) {
+                    if (Overlaps(layout.controls[i], layout.controls[j])) {
+                        std::fprintf(stderr, "Overlapping controls %d and %d in context %d at %.0fx%.0f\n",
+                                     i, j, c, size[0], size[1]);
+                        return 1;
+                    }
+                }
+            }
         }
     }
-    const auto phone = theft4_touch_layout(750, 369);
-    assert(phone.controls[Theft4TouchA].width >= 44.0);
-    assert(phone.controls[Theft4TouchUp].width + 2 * phone.touchMargin >= 44.0);
-    Theft4HUDProfile profile{};
-    for (auto& placement : profile.controls) placement.scale = 1;
+    const auto foot = theft4_hud_layout(750, 369, Theft4HUDOnFoot, &profile);
     const auto vehicle = theft4_hud_layout(750, 369, Theft4HUDVehicle, &profile);
-    assert(vehicle.controls[Theft4TouchRT].y > phone.controls[Theft4TouchRT].y);
-    profile.controls[Theft4TouchA] = {1, 1, 1.6, true};
-    profile.controls[Theft4TouchMove] = {0, 0, 1.6, true};
+    const auto phone = theft4_hud_layout(750, 369, Theft4HUDPhone, &profile);
+    assert(foot.controls[Theft4TouchRT].width >= 44.0);
+    assert(foot.controls[Theft4TouchX].width >= 44.0);
+    assert(foot.movementArea.width > 260 && foot.movementArea.height > 185);
+    assert(vehicle.controls[Theft4TouchRT].y > foot.controls[Theft4TouchRT].y);
+    assert(phone.primary & theft4_hud_bit(Theft4TouchRight));
+    assert(!(phone.primary & theft4_hud_bit(Theft4TouchRT)));
+    profile.controls[Theft4TouchA] = {1, 1, 1.65, true};
+    profile.controls[Theft4TouchMove] = {0, 0, 1.65, true};
     for (const auto& size : sizes) {
         const auto customized = theft4_hud_layout(size[0], size[1], Theft4HUDOnFoot, &profile);
-        const auto& stick = customized.controls[Theft4TouchMove];
-        const auto& origins = customized.stickOrigins;
         CheckInside(customized.controls[Theft4TouchA], size[0], size[1]);
-        CheckInside(stick, size[0], size[1]);
-        CheckInside({origins.x - stick.width * .5, origins.y - stick.height * .5,
-                     origins.width + stick.width, origins.height + stick.height}, size[0], size[1]);
+        CheckInside(customized.controls[Theft4TouchMove], size[0], size[1]);
+        CheckInside(customized.movementArea, size[0], size[1]);
+        assert(customized.movementArea.width < size[0] * .37);
     }
     CheckGuestContexts();
-    std::puts("HUD profiles, editable safe areas, guest context priority and change notifications passed");
+    std::puts("Contextual HUD, thumb zones, editable safe areas and guest context notifications passed");
 }

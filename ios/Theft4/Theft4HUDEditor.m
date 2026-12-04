@@ -11,10 +11,12 @@
     NSArray<UIButton *> *_buttons;
     UIScrollView *_inspector;
     UISegmentedControl *_contexts;
+    UISegmentedControl *_controlSet;
     UISlider *_size, *_camera, *_movement, *_opacity;
     UILabel *_sizeLabel, *_cameraLabel, *_movementLabel, *_opacityLabel, *_notice, *_title;
     UIButton *_cancel, *_apply;
     UIColor *_accent;
+    BOOL _expanded;
 }
 
 - (instancetype)initWithSettings:(Theft4HUDSettings *)settings context:(Theft4HUDContext)context
@@ -106,7 +108,11 @@ static NSInteger ObscuredControl(Theft4TouchLayout layout) {
     _contexts.accessibilityLabel = @"HUD profile";
     [_contexts addTarget:self action:@selector(changeContext) forControlEvents:UIControlEventValueChanged];
     _contexts.selectedSegmentIndex = _context;
-    _size = [self sliderFrom:.65 to:1.6 title:@"Button size"];
+    _controlSet = [[UISegmentedControl alloc] initWithItems:@[@"Main controls", @"All controls"]];
+    _controlSet.accessibilityLabel = @"Controls shown in preview";
+    _controlSet.selectedSegmentIndex = 0;
+    [_controlSet addTarget:self action:@selector(changeControlSet) forControlEvents:UIControlEventValueChanged];
+    _size = [self sliderFrom:.75 to:1.65 title:@"Button size"];
     _camera = [self sliderFrom:.4 to:2.4 title:@"Camera sensitivity"];
     _movement = [self sliderFrom:.5 to:2 title:@"Stick sensitivity"];
     _opacity = [self sliderFrom:.35 to:1 title:@"Opacity"];
@@ -123,7 +129,7 @@ static NSInteger ObscuredControl(Theft4TouchLayout layout) {
     _inspector.alwaysBounceVertical = YES;
     [self.view addSubview:_inspector];
     UIStackView *rows = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _contexts, _notice, _sizeLabel, _size, _cameraLabel, _camera, _movementLabel, _movement,
+        _contexts, _controlSet, _notice, _sizeLabel, _size, _cameraLabel, _camera, _movementLabel, _movement,
         _opacityLabel, _opacity, reset]];
     rows.axis = UILayoutConstraintAxisVertical;
     rows.spacing = 4;
@@ -173,22 +179,18 @@ static NSInteger ObscuredControl(Theft4TouchLayout layout) {
     if (_sceneSize.width <= 0 || _sceneSize.height <= 0) return;
     const Theft4HUDProfile profile = [_settings profileForContext:_context];
     const Theft4TouchLayout layout = theft4_hud_layout(_sceneSize.width, _sceneSize.height, _context, &profile);
+    const uint32_t visible = theft4_hud_visible(layout, _expanded);
     const CGFloat scale = CGRectGetWidth(_canvas.bounds) / _sceneSize.width;
     for (NSUInteger i = 0; i < _buttons.count; ++i) {
         const Theft4TouchRect rect = layout.controls[i];
         UIButton *button = _buttons[i];
+        button.hidden = !(visible & theft4_hud_bit((Theft4TouchControl)i));
+        if (button.hidden) continue;
         const BOOL selected = i == (NSUInteger)_selected;
         button.frame = CGRectMake(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale);
-        button.layer.cornerRadius = MIN(button.bounds.size.width, button.bounds.size.height) * .39;
-        button.layer.borderColor = (selected ? _accent : [UIColor colorWithWhite:1 alpha:.34]).CGColor;
-        button.layer.borderWidth = selected ? 2 : 1;
-        button.backgroundColor = selected ? [UIColor colorWithRed:.13 green:.35 blue:.37 alpha:1] :
-            [[UIColor colorWithRed:.055 green:.085 blue:.11 alpha:.91] colorWithAlphaComponent:profile.opacity * .91];
-        button.titleLabel.font = [UIFont systemFontOfSize:MAX(6, MIN(14, rect.height * scale * .30))
-                                                  weight:UIFontWeightSemibold];
-        NSString *title = Theft4HUDControlTitle(_context, (Theft4TouchControl)i);
-        [button setTitle:title forState:UIControlStateNormal];
-        button.accessibilityLabel = [title stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        Theft4HUDConfigureControl(button, _context, (Theft4TouchControl)i, _expanded);
+        Theft4HUDPaintControl(button, _context, (Theft4TouchControl)i, selected);
+        button.alpha = selected ? 1 : profile.opacity;
     }
     [_canvas bringSubviewToFront:_buttons[_selected]];
 }
@@ -232,6 +234,15 @@ static NSInteger ObscuredControl(Theft4TouchLayout layout) {
 
 - (void)changeContext {
     _context = (Theft4HUDContext)_contexts.selectedSegmentIndex;
+    [self changeControlSet];
+}
+
+- (void)changeControlSet {
+    _expanded = _controlSet.selectedSegmentIndex == 1;
+    const Theft4HUDProfile profile = [_settings profileForContext:_context];
+    const uint32_t visible = theft4_hud_visible(
+        theft4_hud_layout(_sceneSize.width, _sceneSize.height, _context, &profile), _expanded);
+    if (visible && !(visible & theft4_hud_bit(_selected))) _selected = (Theft4TouchControl)__builtin_ctz(visible);
     [self updateInspector];
     [self updateCanvas];
 }
@@ -264,6 +275,7 @@ static NSInteger ObscuredControl(Theft4TouchLayout layout) {
         const NSInteger obscured = ObscuredControl(layout);
         if (obscured >= 0) {
             _contexts.selectedSegmentIndex = context;
+            _controlSet.selectedSegmentIndex = 1;
             _selected = (Theft4TouchControl)obscured;
             [self changeContext];
             _notice.text = @"Move the selected button away from the control covering it.";
