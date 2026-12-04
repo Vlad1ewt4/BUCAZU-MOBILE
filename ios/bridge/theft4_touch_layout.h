@@ -1,6 +1,7 @@
 #pragma once
 
 #include <math.h>
+#include "theft4_touch_input.h"
 
 typedef enum {
     Theft4TouchMove,
@@ -30,6 +31,27 @@ typedef struct {
     Theft4TouchRect stickOrigins;
     double touchMargin;
 } Theft4TouchLayout;
+
+typedef struct {
+    double x, y, scale;
+    bool positioned;
+} Theft4HUDPlacement;
+
+typedef struct {
+    Theft4HUDPlacement controls[Theft4TouchControlCount];
+    double camera, movement, opacity;
+} Theft4HUDProfile;
+
+static inline double theft4_hud_limit(double value, double minimum, double maximum, double fallback) {
+    return isfinite(value) ? fmax(minimum, fmin(value, maximum)) : fallback;
+}
+
+static inline Theft4HUDProfile theft4_hud_default_profile(void) {
+    Theft4HUDProfile profile = {0};
+    profile.camera = profile.movement = profile.opacity = 1;
+    for (int i = 0; i < Theft4TouchControlCount; ++i) profile.controls[i].scale = 1;
+    return profile;
+}
 
 static inline Theft4TouchRect theft4_touch_centered_box(double x, double y, double width, double height) {
     Theft4TouchRect rect = {x - width * .5, y - height * .5, width, height};
@@ -80,4 +102,48 @@ static inline Theft4TouchLayout theft4_touch_layout(double width, double height)
     layout.stickOrigins = origins;
     layout.touchMargin = .13 * unit;
     return layout;
+}
+
+static inline Theft4TouchLayout theft4_hud_layout(double width, double height, Theft4HUDContext context,
+                                                  const Theft4HUDProfile* profile) {
+    Theft4TouchLayout result = theft4_touch_layout(width, height);
+    if (width <= 0 || height <= 0) return result;
+    if (context == Theft4HUDVehicle) {
+        // Pedals reach the right thumb while steering stays on the left.
+        const Theft4TouchRect accelerate = result.controls[Theft4TouchRT];
+        const Theft4TouchRect brake = result.controls[Theft4TouchLT];
+        result.controls[Theft4TouchRT] = result.controls[Theft4TouchA];
+        result.controls[Theft4TouchLT] = result.controls[Theft4TouchX];
+        result.controls[Theft4TouchA] = accelerate;
+        result.controls[Theft4TouchX] = brake;
+    }
+    if (context == Theft4HUDPhone || context == Theft4HUDMenu) {
+        const double shift = .48 * result.controls[Theft4TouchUp].height;
+        for (int i = Theft4TouchUp; i <= Theft4TouchRight; ++i) result.controls[i].y -= shift;
+    }
+    for (int i = 0; i < Theft4TouchControlCount; ++i) {
+        const Theft4HUDPlacement placement = profile->controls[i];
+        const double scale = theft4_hud_limit(placement.scale, .65, 1.6, 1);
+        if (!placement.positioned && scale == 1) continue;
+        Theft4TouchRect rect = result.controls[i];
+        const double w = fmin(width, rect.width * scale), h = fmin(height, rect.height * scale);
+        const double fallback_x = rect.x + rect.width * .5, fallback_y = rect.y + rect.height * .5;
+        const double x = placement.positioned ? theft4_hud_limit(placement.x, 0, 1, fallback_x / width) * width : fallback_x;
+        const double y = placement.positioned ? theft4_hud_limit(placement.y, 0, 1, fallback_y / height) * height : fallback_y;
+        result.controls[i] = theft4_touch_centered_box(
+            theft4_hud_limit(x, w * .5, width - w * .5, w * .5),
+            theft4_hud_limit(y, h * .5, height - h * .5, h * .5), w, h);
+        if (i == Theft4TouchMove) {
+            // A customized stick starts where the player placed it, with a
+            // compact floating range around that position.
+            rect = result.controls[i];
+            const double r = rect.width * .5, travel = r * .25;
+            const double left = fmax(r, rect.x + r - travel), top = fmax(r, rect.y + r - travel);
+            const double right = fmin(width - r, rect.x + r + travel);
+            const double bottom = fmin(height - r, rect.y + r + travel);
+            const Theft4TouchRect origins = {left, top, right - left, bottom - top};
+            result.stickOrigins = origins;
+        }
+    }
+    return result;
 }

@@ -26,6 +26,7 @@
 extern int rex_gta4_native_profile_start(void);
 extern int rex_gta4_native_profile_status(void);
 #import "Theft4TouchControls.h"
+#import "Theft4HUDEditor.h"
 #import "Theft4LauncherView.h"
 #ifdef THEFT4_TEXTURE_PREPARATION_PREVIEW
 #import "Theft4TextureSources.h"
@@ -548,6 +549,7 @@ static BOOL Theft4InstallSaveExport(NSURL *selected, NSURL *support, NSURL *docu
     UIDocumentPickerViewController *_saveImportPicker;
     BOOL _saveTransferBusy;
     Theft4TouchControls *_touchControls;
+    Theft4HUDEditor *_hudEditor;
     BOOL _gamePresentation;
     BOOL _launcherDuringGame;
     BOOL _legacyIPadProfile;
@@ -2055,7 +2057,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     _fpsLabel.hidden = !_gamePresentation || _launcherDuringGame || !_showFPS.on;
     [NSUserDefaults.standardUserDefaults setBool:_showFrameTime.on forKey:@"Theft4ShowFrameTime"];
     [self updateFrameTimeHUD];
-    _touchControls.active = _gamePresentation && !_launcherDuringGame && _showControls.on;
+    _touchControls.active = _gamePresentation && !_launcherDuringGame && _showControls.on && !_hudEditor;
     _fpsLastFrames = theft4_frame_counter_published_frames();
     _fpsLastTime = CACurrentMediaTime();
 }
@@ -2512,7 +2514,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
 - (void)showInGameMenu:(UITapGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateRecognized || !_gamePresentation ||
-        _launcherDuringGame || self.presentedViewController) return;
+        _launcherDuringGame || _hudEditor || self.presentedViewController) return;
     // The recognizer cancels the three touches after recognition; release any
     // virtual buttons that may have been pressed while the tap was forming.
     [_touchControls releaseAllTouches];
@@ -2527,6 +2529,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
             self->_touchControls.active = self->_sceneActive && self->_showControls.on;
             [self record:self->_showControls.on ? @"ui.touch_controls_shown" : @"ui.touch_controls_hidden"];
         }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Edit HUD Layout" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) { [self openHUDEditor]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Quit Game · Reopen to Main Menu"
         style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
             [self returnToLauncherDuringGame];
@@ -2534,6 +2538,29 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     [menu addAction:[UIAlertAction actionWithTitle:@"Resume Game"
         style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)openHUDEditor {
+    if (_hudEditor || !_gamePresentation || _launcherDuringGame) return;
+    _touchControls.active = NO;
+    __weak typeof(self) weakSelf = self;
+    _hudEditor = [[Theft4HUDEditor alloc] initWithSettings:_touchControls.hudSettings
+        context:theft4_touch_context() completion:^(Theft4HUDSettings *settings) {
+            __strong typeof(weakSelf) owner = weakSelf;
+            if (!owner) return;
+            Theft4HUDEditor *editor = owner->_hudEditor;
+            if (settings) owner->_touchControls.hudSettings = settings;
+            [editor willMoveToParentViewController:nil];
+            [editor.view removeFromSuperview];
+            [editor removeFromParentViewController];
+            owner->_hudEditor = nil;
+            owner->_touchControls.active = owner->_sceneActive && owner->_showControls.on;
+        }];
+    [self addChildViewController:_hudEditor];
+    _hudEditor.view.frame = self.view.bounds;
+    _hudEditor.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_hudEditor.view];
+    [_hudEditor didMoveToParentViewController:self];
 }
 
 - (void)returnToLauncherDuringGame {
@@ -2572,7 +2599,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     _bringupOverlay.alpha = 0.0;
     [_bringupOverlay setActive:NO];
     _fpsLabel.hidden = !_showFPS.on;
-    _touchControls.active = _sceneActive && _showControls.on;
+    _touchControls.active = _sceneActive && _showControls.on && !_hudEditor;
     [self updateFrameTimeHUD];
     [self record:@"ui.resume_from_launcher"];
 }
@@ -3243,7 +3270,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     [_bringupOverlay setActive:!_executionAttempted];
     _sceneActive = YES;
     [self updateFrameTimeHUD];
-    _touchControls.active = _gamePresentation && !_launcherDuringGame && _showControls.on;
+    _touchControls.active = _gamePresentation && !_launcherDuringGame && _showControls.on && !_hudEditor;
     [self createCore];
     if (_core) [self accept:theft4_core_activate(_core) operation:@"activate"];
 #ifdef THEFT4_HAS_GTA4_NATIVE_BACKEND

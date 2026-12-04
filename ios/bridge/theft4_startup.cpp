@@ -89,6 +89,7 @@ extern "C" void gta4_transition_hooks_link_anchor();
 extern "C" void gta4_fault_probe_hooks_link_anchor();
 extern "C" void theft4_ios_audio_hotpaths_link_anchor();
 extern "C" void theft4_intro_configure(bool enabled);
+extern "C" void theft4_hud_guest_link_anchor();
 
 namespace {
 // This bring-up entry is deliberately one-shot per process. A runtime owns
@@ -247,6 +248,7 @@ int theft4_start_game(const char* game_directory, const char* support_directory,
             throw std::runtime_error("THEFT4_SKIP_INTRO must be 0 or 1");
         const bool skip_intro = !skip_intro_value || std::string_view(skip_intro_value) == "1";
         theft4_intro_configure(skip_intro);
+        theft4_hud_guest_link_anchor();
         REXLOG_INFO("Theft4 skip intro: {} (startup initialization retained)", skip_intro);
         const int motion_blur = theft4::motion_blur::ParseSetting(std::getenv("THEFT4_MOTION_BLUR"));
         if (motion_blur < 0)

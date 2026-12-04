@@ -1,11 +1,14 @@
 #include "theft4_touch_input.h"
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 namespace {
 std::mutex mutex;
 theft4_touch_pad touch{}, previous{};
 uint32_t packet = 0;
+std::atomic<Theft4HUDContext> hud_context{Theft4HUDOnFoot};
+std::atomic<void (*)(void)> context_changed{nullptr};
 bool Equal(theft4_touch_pad a, theft4_touch_pad b) {
     return a.buttons == b.buttons && a.left_trigger == b.left_trigger &&
         a.right_trigger == b.right_trigger && a.lx == b.lx && a.ly == b.ly &&
@@ -24,6 +27,17 @@ void theft4_touch_store(theft4_touch_pad state) {
     touch = state;
 }
 void theft4_touch_reset(void) { theft4_touch_store({}); }
+void theft4_touch_observe_context(void (*changed)(void)) {
+    context_changed.store(changed);
+}
+bool theft4_touch_context_observed(void) { return context_changed.load() != nullptr; }
+Theft4HUDContext theft4_touch_context(void) { return hud_context.load(); }
+void theft4_touch_publish_context(Theft4HUDContext context) {
+    if (context < Theft4HUDOnFoot || context >= Theft4HUDContextCount) return;
+    if (hud_context.exchange(context) != context) {
+        if (auto changed = context_changed.load()) changed();
+    }
+}
 uint32_t theft4_touch_merge(theft4_touch_pad *physical) {
     std::lock_guard lock(mutex);
     physical->buttons |= touch.buttons;

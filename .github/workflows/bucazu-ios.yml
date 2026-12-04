@@ -41,6 +41,16 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
 
+      - name: Verify mobile HUD sources
+        run: |
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -target arm64-apple-ios26.0 \
+            -isysroot "$sdk" -Iios/bridge ios/Theft4/Theft4HUDSettings.m \
+            ios/Theft4/Theft4HUDEditor.m ios/Theft4/Theft4TouchControls.m
+          c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_layout_test.cpp \
+            ios/bridge/theft4_touch_input.cpp -o "$RUNNER_TEMP/touch-layout-test"
+          "$RUNNER_TEMP/touch-layout-test"
+
       - name: Prepare dependencies
         run: |
           cmake --version
@@ -51,11 +61,6 @@ jobs:
         run: |
           c++ -std=c++17 -O2 -Iios/bridge ios/tests/device_profile_test.cpp -o "$RUNNER_TEMP/device-profile-test"
           "$RUNNER_TEMP/device-profile-test"
-
-      - name: Verify mobile touch layout
-        run: |
-          c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_layout_test.cpp -o "$RUNNER_TEMP/touch-layout-test"
-          "$RUNNER_TEMP/touch-layout-test"
 
       - name: Verify shared Metal frame surface admission
         run: |
