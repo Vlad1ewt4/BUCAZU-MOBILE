@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -141,13 +142,14 @@ void DecodeBlock(const uint8_t* block, BcFormat format, uint8_t* rgba,
   const uint8_t* color = block + (format == BcFormat::kBc1 ? 0 : 8);
   const uint16_t c0 = uint16_t(color[0]) | (uint16_t(color[1]) << 8);
   const uint16_t c1 = uint16_t(color[2]) | (uint16_t(color[3]) << 8);
+  const auto a = Rgb565(c0);
+  const auto b = Rgb565(c1);
+  const bool transparent = format == BcFormat::kBc1 && c0 <= c1;
   std::array<std::array<uint8_t, 4>, 4> palette{};
   for (uint32_t component = 0; component < 3; ++component) {
-    const auto a = Rgb565(c0);
-    const auto b = Rgb565(c1);
     palette[0][component] = a[component];
     palette[1][component] = b[component];
-    if (format == BcFormat::kBc1 && c0 <= c1) {
+    if (transparent) {
       palette[2][component] = uint8_t((uint32_t(a[component]) + b[component]) / 2);
       palette[3][component] = 0;
     } else {
@@ -156,7 +158,7 @@ void DecodeBlock(const uint8_t* block, BcFormat format, uint8_t* rgba,
     }
   }
   palette[0][3] = palette[1][3] = palette[2][3] = 255;
-  palette[3][3] = format == BcFormat::kBc1 && c0 <= c1 ? 0 : 255;
+  palette[3][3] = transparent ? 0 : 255;
   const uint32_t color_indices = uint32_t(color[4]) | (uint32_t(color[5]) << 8) |
                                  (uint32_t(color[6]) << 16) | (uint32_t(color[7]) << 24);
   std::array<uint8_t, 8> alpha_palette{};
@@ -194,8 +196,16 @@ void DecodeBlock(const uint8_t* block, BcFormat format, uint8_t* rgba,
   }
 }
 
-bool DecodeMip(const Input& input, const Mip& mip, std::vector<uint8_t>& rgba) {
-  rgba.assign(size_t(mip.width) * mip.height * mip.depth * 4, uint8_t{});
+size_t DecodedMipBytes(const Mip& mip) {
+  return size_t(mip.width) * mip.height * mip.depth * 4;
+}
+
+size_t EncodedMipBytes(const Mip& mip) {
+  return size_t((mip.width + 3) / 4) * ((mip.height + 3) / 4) * 16;
+}
+
+// Call after ValidInput. Every pixel covered by the declared extent is written.
+void DecodeMip(const Input& input, const Mip& mip, uint8_t* rgba) {
   const uint32_t block_bytes = input.format == BcFormat::kBc1 ? 8 : 16;
   const uint32_t block_width = (mip.width + 3) / 4;
   const uint32_t block_height = (mip.height + 3) / 4;
@@ -204,7 +214,7 @@ bool DecodeMip(const Input& input, const Mip& mip, std::vector<uint8_t>& rgba) {
                                       ? mip.buffer_image_height / 4 : block_height;
   const uint8_t* source = input.payload.data() + mip.payload_offset;
   for (uint32_t z = 0; z < mip.depth; ++z) {
-    uint8_t* destination = rgba.data() + size_t(z) * mip.width * mip.height * 4;
+    uint8_t* destination = rgba + size_t(z) * mip.width * mip.height * 4;
     for (uint32_t by = 0; by < block_height; ++by) {
       for (uint32_t bx = 0; bx < block_width; ++bx) {
         const size_t block_index =
@@ -214,6 +224,48 @@ bool DecodeMip(const Input& input, const Mip& mip, std::vector<uint8_t>& rgba) {
       }
     }
   }
+}
+
+bool AllocatePayload(const Input& input, Prepared& candidate, std::string* error) {
+  const bool astc = candidate.format == OutputFormat::kAstc4x4;
+  size_t offset = 0;
+  candidate.mips.reserve(input.mips.size());
+  for (Mip mip : input.mips) {
+    const auto bytes = astc ? EncodedMipBytes(mip) : DecodedMipBytes(mip);
+    if (bytes > kMaxMipBytes || bytes > kMaxTextureBytes - offset) {
+      SetError(error, astc ? "ASTC texture exceeds the preparation limit."
+                           : "Decoded texture exceeds the memory limit.");
+      return false;
+    }
+    mip.buffer_row_length = 0;
+    mip.buffer_image_height = 0;
+    mip.payload_offset = offset;
+    mip.payload_size = bytes;
+    candidate.mips.push_back(mip);
+    offset += bytes;
+  }
+  candidate.payload.resize(offset);
+  return true;
+}
+
+using EncoderContext = std::unique_ptr<astcenc_context, decltype(&astcenc_context_free)>;
+
+bool EnsureEncoder(EncoderContext& encoder, std::string* error) {
+  if (encoder) return true;
+  astcenc_config config{};
+  if (astcenc_config_init(ASTCENC_PRF_LDR, 4, 4, 1, ASTCENC_PRE_FAST, 0, &config) !=
+      ASTCENC_SUCCESS) {
+    SetError(error, "ASTC encoder configuration failed.");
+    return false;
+  }
+  astcenc_context* context = nullptr;
+  const auto result = astcenc_context_alloc(&config, 1, &context);
+  EncoderContext candidate{context, astcenc_context_free};
+  if (result != ASTCENC_SUCCESS || !candidate) {
+    SetError(error, "ASTC encoder allocation failed.");
+    return false;
+  }
+  encoder = std::move(candidate);
   return true;
 }
 
@@ -234,21 +286,17 @@ bool ReadCache(const std::filesystem::path& path, const Input& input, Prepared& 
   std::vector<CacheMip> disk_mips(header.mip_count);
   file.read(reinterpret_cast<char*>(disk_mips.data()),
             std::streamsize(disk_mips.size() * sizeof(CacheMip)));
+  if (!file) return false;
   Prepared candidate;
   candidate.format = OutputFormat::kAstc4x4;
-  candidate.payload.resize(size_t(header.payload_size));
-  file.read(reinterpret_cast<char*>(candidate.payload.data()),
-            std::streamsize(candidate.payload.size()));
-  if (!file || Checksum(candidate.payload) != header.payload_checksum) return false;
+  candidate.mips.reserve(disk_mips.size());
   for (size_t i = 0; i < disk_mips.size(); ++i) {
     const CacheMip& disk = disk_mips[i];
     const Mip& source = input.mips[i];
-    const uint64_t expected_mip_bytes =
-        uint64_t((source.width + 3) / 4) * ((source.height + 3) / 4) * 16;
     if (disk.level != source.level || disk.width != source.width ||
         disk.height != source.height || disk.base_array_layer != source.base_array_layer ||
-        disk.size != expected_mip_bytes || disk.offset > candidate.payload.size() ||
-        disk.size > candidate.payload.size() - disk.offset) return false;
+        disk.size != EncodedMipBytes(source) || disk.offset > header.payload_size ||
+        disk.size > header.payload_size - disk.offset) return false;
     Mip mip = source;
     mip.buffer_row_length = 0;
     mip.buffer_image_height = 0;
@@ -256,6 +304,10 @@ bool ReadCache(const std::filesystem::path& path, const Input& input, Prepared& 
     mip.payload_size = size_t(disk.size);
     candidate.mips.push_back(mip);
   }
+  candidate.payload.resize(size_t(header.payload_size));
+  file.read(reinterpret_cast<char*>(candidate.payload.data()),
+            std::streamsize(candidate.payload.size()));
+  if (!file || Checksum(candidate.payload) != header.payload_checksum) return false;
   candidate.cache_hit = true;
   candidate.cache_persisted = true;
   output = std::move(candidate);
@@ -366,21 +418,9 @@ bool DecodeToRgba8(const Input& input, Prepared& output, std::string* error) {
   if (!ValidInput(input, error)) return false;
   Prepared candidate;
   candidate.format = OutputFormat::kRgba8;
-  std::vector<uint8_t> rgba;
-  for (const Mip& source : input.mips) {
-    DecodeMip(input, source, rgba);
-    if (candidate.payload.size() + rgba.size() > kMaxTextureBytes) {
-      SetError(error, "Decoded texture exceeds the memory limit.");
-      return false;
-    }
-    Mip mip = source;
-    mip.buffer_row_length = 0;
-    mip.buffer_image_height = 0;
-    mip.payload_offset = candidate.payload.size();
-    mip.payload_size = rgba.size();
-    candidate.payload.insert(candidate.payload.end(), rgba.begin(), rgba.end());
-    candidate.mips.push_back(mip);
-  }
+  if (!AllocatePayload(input, candidate, error)) return false;
+  for (size_t i = 0; i < input.mips.size(); ++i)
+    DecodeMip(input, input.mips[i], candidate.payload.data() + candidate.mips[i].payload_offset);
   output = std::move(candidate);
   return true;
 }
@@ -397,52 +437,30 @@ bool PrepareAstc4x4(const Input& input, const std::filesystem::path& preparation
   const auto path = preparation_root / "astc-v1" / (CacheKey(input) + ".bin");
   if (ReadCache(path, input, output)) return true;
 
-  astcenc_config config{};
-  if (astcenc_config_init(ASTCENC_PRF_LDR, 4, 4, 1, ASTCENC_PRE_FAST, 0, &config) !=
-      ASTCENC_SUCCESS) {
-    SetError(error, "ASTC encoder configuration failed.");
-    return false;
-  }
-  astcenc_context* context = nullptr;
-  if (astcenc_context_alloc(&config, 1, &context) != ASTCENC_SUCCESS || !context) {
-    SetError(error, "ASTC encoder allocation failed.");
-    return false;
-  }
   Prepared candidate;
   candidate.format = OutputFormat::kAstc4x4;
+  if (!AllocatePayload(input, candidate, error)) return false;
+  // The fixed-quality single-thread encoder can process multiple images after
+  // reset. Each caller thread owns its context and releases it at thread exit.
+  static thread_local EncoderContext encoder{nullptr, astcenc_context_free};
+  if (!EnsureEncoder(encoder, error)) return false;
   std::vector<uint8_t> rgba;
   const astcenc_swizzle swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
-  bool success = true;
-  for (const Mip& source : input.mips) {
-    DecodeMip(input, source, rgba);
-    const uint64_t encoded_bytes =
-        uint64_t((source.width + 3) / 4) * ((source.height + 3) / 4) * 16;
-    if (encoded_bytes > kMaxMipBytes ||
-        candidate.payload.size() + encoded_bytes > kMaxTextureBytes) {
-      SetError(error, "ASTC texture exceeds the preparation limit.");
-      success = false;
-      break;
-    }
-    Mip mip = source;
-    mip.buffer_row_length = 0;
-    mip.buffer_image_height = 0;
-    mip.payload_offset = candidate.payload.size();
-    mip.payload_size = size_t(encoded_bytes);
-    candidate.payload.resize(candidate.payload.size() + size_t(encoded_bytes));
+  for (size_t i = 0; i < input.mips.size(); ++i) {
+    const auto& source = input.mips[i];
+    const auto& mip = candidate.mips[i];
+    rgba.resize(DecodedMipBytes(source));
+    DecodeMip(input, source, rgba.data());
     void* slice = rgba.data();
     astcenc_image image{source.width, source.height, 1, ASTCENC_TYPE_U8, &slice};
-    if (astcenc_compress_image(context, &image, &swizzle,
-                              candidate.payload.data() + mip.payload_offset,
-                              mip.payload_size, 0) != ASTCENC_SUCCESS) {
+    const auto result = astcenc_compress_image(encoder.get(), &image, &swizzle,
+        candidate.payload.data() + mip.payload_offset, mip.payload_size, 0);
+    if (result != ASTCENC_SUCCESS || astcenc_compress_reset(encoder.get()) != ASTCENC_SUCCESS) {
+      encoder.reset();
       SetError(error, "ASTC compression failed.");
-      success = false;
-      break;
+      return false;
     }
-    candidate.mips.push_back(mip);
-    astcenc_compress_reset(context);
   }
-  astcenc_context_free(context);
-  if (!success) return false;
   candidate.cache_persisted = WriteCache(path, input, candidate);
   output = std::move(candidate);
   return true;

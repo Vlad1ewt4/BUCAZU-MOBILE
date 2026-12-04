@@ -44,11 +44,6 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
   if(!native_metal_frame_||!frame_backend_)return reject("Metal fetch CPU state unavailable");
   const auto caps=frame_backend_->Capabilities();output={};
   struct FetchPacket {r::Fetch fetch;std::optional<r::SampledSurfaceView> produced;} packet;
-  const auto make_bytes=[&](std::span<const uint8_t> data,std::array<uint64_t,4> conversion)->std::shared_ptr<const r::Bytes> {
-    if(data.empty()||data.size()>64*1024*1024)return {};
-    auto bytes=std::make_shared<r::Bytes>();bytes->generation=++next_native_metal_allocation_;
-    bytes->conversion=conversion;bytes->value.assign(data.begin(),data.end());return bytes;
-  };
     const auto resource=resource_view.Share();std::shared_ptr<NativeTextureImage> metadata;
     if(resource) {
       if(resource->gpu_produced) {
@@ -77,7 +72,9 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         if(format==VK_FORMAT_UNDEFINED||format==VK_FORMAT_D24_UNORM_S8_UINT||format==VK_FORMAT_D32_SFLOAT_S8_UINT)
           return reject("Metal static texture format unavailable");
         std::span<const uint8_t> payload=resource->payload;
+        std::vector<uint8_t> converted_payload;
         std::vector<r::source::TextureUploadMip> mips;
+        mips.reserve(resource->mip_levels.size());
         for(const auto& m:resource->mip_levels)mips.push_back({m.level,m.width,m.height,m.depth,m.base_array_layer,
             m.layer_count,m.buffer_row_length,m.buffer_image_height,m.payload_offset,m.payload_size});
 #ifdef THEFT4_BC_TEXTURE_COMPATIBILITY
@@ -86,6 +83,7 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         const char* setting=std::getenv("THEFT4_ASTC_ENABLED");const bool astc=setting&&std::strcmp(setting,"1")==0;
         if(bc&&(!caps.bc_textures||astc)) {
           std::vector<theft4::astc::Mip> input_mips;
+          input_mips.reserve(mips.size());
           for(const auto& m:mips)input_mips.push_back({m.level,m.width,m.height,m.depth,m.base_array_layer,m.layer_count,
               m.buffer_row_length,m.buffer_image_height,size_t(m.payload_offset),size_t(m.payload_size)});
           const auto bc_format=format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK?theft4::astc::BcFormat::kBc1:
@@ -96,7 +94,8 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
           if(!theft4::astc::PrepareForBackend(input,policy,prepared,&error))return false;
           if(prepared.storage!=theft4::astc::PayloadStorage::OriginalBc) {
             format=prepared.storage==theft4::astc::PayloadStorage::Astc4x4?VK_FORMAT_ASTC_4x4_UNORM_BLOCK:VK_FORMAT_R8G8B8A8_UNORM;
-            payload=prepared.converted.payload;mips.clear();
+            converted_payload=std::move(prepared.converted.payload);
+            payload=converted_payload;mips.clear();
             for(const auto& m:prepared.converted.mips)mips.push_back({m.level,m.width,m.height,m.depth,m.base_array_layer,
                 m.layer_count,m.buffer_row_length,m.buffer_image_height,m.payload_offset,m.payload_size});
           }
@@ -114,8 +113,15 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
             m.view_type==VK_IMAGE_VIEW_TYPE_3D?resource->info.depth+1:1,
             m.view_type==VK_IMAGE_VIEW_TYPE_2D_ARRAY?resource->info.depth+1:1,m.mip_levels};
         if(!r::source::DecodeImageUpload(sampled,mips,payload.size(),*image,error))return false;
-        image->source=make_bytes(payload,{uint64_t(format),m.width,m.height,m.mip_levels});
-        if(!image->source)return reject("Metal static image packet allocation failed");
+        if(payload.empty()||payload.size()>64*1024*1024)return reject("Metal static image packet allocation failed");
+        auto bytes=std::make_shared<r::Bytes>();
+        bytes->generation=++next_native_metal_allocation_;
+        bytes->conversion={uint64_t(format),m.width,m.height,m.mip_levels};
+        // Prepared texture bytes are exclusively owned by this draw producer.
+        // Move that allocation into the immutable packet before the upload.
+        if(!converted_payload.empty())bytes->value=std::move(converted_payload);
+        else bytes->value.assign(payload.begin(),payload.end());
+        image->source=std::move(bytes);
         metadata=std::shared_ptr<NativeTextureImage>(std::move(description.image));metadata->source.reset();
         native_metal_frame_->images.Store(resource->generation,{NativeResourceView<NativeTextureResource>(resource).Share(),image,metadata,next_native_metal_sequence_});
         packet.fetch.image=std::move(image);

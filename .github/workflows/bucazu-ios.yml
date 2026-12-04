@@ -8,13 +8,20 @@ on:
         description: "Source branch or tag"
         default: "main"
         required: true
+      runner:
+        description: "GitHub-hosted macOS image"
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - xcode-27
 
 permissions:
   contents: read
 
 jobs:
   build-ios:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
 
     env:
