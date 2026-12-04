@@ -64,6 +64,7 @@ REXCVAR_DECLARE(bool, gta4_profile_native_detailed_gpu);
 REXCVAR_DECLARE(bool, gta4_profile_native_detailed_cpu);
 REXCVAR_DECLARE(bool, gta4_profile_native_autostart);
 REXCVAR_DECLARE(std::string, gta4_anisotropic_filtering);
+REXCVAR_DECLARE(uint32_t, gta4_frame_limit);
 REXCVAR_DECLARE(int32_t, video_mode_width);
 REXCVAR_DECLARE(int32_t, video_mode_height);
 REXCVAR_DECLARE(std::string, gta4_native_upscaler);
@@ -305,6 +306,14 @@ int theft4_start_game(const char* game_directory, const char* support_directory,
         REXLOG_INFO("Theft4 material anisotropic filtering set to {} ({})",
                     anisotropy,
                     anisotropy_override ? "launch override" : "iOS default");
+
+        if (const char* value = std::getenv("THEFT4_FRAME_LIMIT")) {
+            const std::string_view limit = value;
+            if (limit != "30" && limit != "60")
+                throw std::runtime_error("THEFT4_FRAME_LIMIT must be 30 or 60");
+            REXCVAR_SET(gta4_frame_limit, uint32_t(limit == "60" ? 60 : 30));
+            REXLOG_INFO("Theft4 frame limit set to {} FPS", limit);
+        }
 
         // The launcher exposes established native-renderer controls. Preserve
         // the existing iOS values when an older install has no saved selection

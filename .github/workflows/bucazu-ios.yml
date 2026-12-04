@@ -41,15 +41,19 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
 
-      - name: Verify mobile HUD sources
+      - name: Verify mobile launcher and HUD sources
         run: |
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -target arm64-apple-ios26.0 \
-            -isysroot "$sdk" -Iios/bridge ios/Theft4/Theft4HUDSettings.m \
-            ios/Theft4/Theft4HUDEditor.m ios/Theft4/Theft4TouchControls.m
+            -isysroot "$sdk" -Iios/bridge -DTHEFT4_DIRECT_METAL_DEFAULT=1 \
+            -DTHEFT4_BC_TEXTURE_COMPATIBILITY=1 ios/Theft4/Theft4HUDSettings.m \
+            ios/Theft4/Theft4HUDEditor.m ios/Theft4/Theft4TouchControls.m ios/Theft4/Theft4LauncherView.m
           c++ -std=c++17 -O2 -Iios/bridge ios/tests/touch_layout_test.cpp \
             ios/bridge/theft4_touch_input.cpp -o "$RUNNER_TEMP/touch-layout-test"
           "$RUNNER_TEMP/touch-layout-test"
+          c++ -std=c++20 -O2 -Iios/bridge -Iglue/rexglue-sdk-main/gta4-recomp/src \
+            ios/tests/round1_runtime_test.cpp -o "$RUNNER_TEMP/frame-pacing-test"
+          "$RUNNER_TEMP/frame-pacing-test"
 
       - name: Prepare dependencies
         run: |

@@ -909,6 +909,10 @@ static void bootEvent(void *context, const char *event) {
         [_bringupOverlay.sharpening addTarget:self action:@selector(displaySettingsChanged:)
             forControlEvents:UIControlEventValueChanged];
     }
+    _bringupOverlay.frameLimit.selectedSegmentIndex =
+        [NSUserDefaults.standardUserDefaults integerForKey:@"Theft4FrameLimit"] == 60 ? 1 : 0;
+    [_bringupOverlay.frameLimit addTarget:self action:@selector(displaySettingsChanged:)
+                         forControlEvents:UIControlEventValueChanged];
     if (_bringupOverlay.renderResolution) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         uint32_t height = theft4_lab_render_height((uint32_t)[defaults integerForKey:@"Theft4LabRenderHeight"]);
@@ -2042,6 +2046,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         @"Theft4ModelDetail", @"Theft4ReflectionQuality", @"Theft4AntiAliasing"];
     for (NSUInteger i = 0; i < choices.count; ++i)
         [NSUserDefaults.standardUserDefaults setInteger:choices[i].selectedSegmentIndex forKey:keys[i]];
+    [NSUserDefaults.standardUserDefaults setInteger:_bringupOverlay.frameLimit.selectedSegmentIndex == 1 ? 60 : 30
+                                             forKey:@"Theft4FrameLimit"];
     if (_bringupOverlay.renderResolution) {
         [NSUserDefaults.standardUserDefaults setInteger:_bringupOverlay.renderHeight forKey:@"Theft4LabRenderHeight"];
         [NSUserDefaults.standardUserDefaults setBool:_bringupOverlay.fsrUpscaling.on forKey:@"Theft4LabFSREnabled"];
@@ -3134,6 +3140,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         // Apply the persisted launcher choice before the background runtime
         // reads and validates its native-renderer launch configuration.
         setenv("THEFT4_ANISOTROPY", _anisotropicFiltering.on ? "4x" : "1x", 1);
+        setenv("THEFT4_FRAME_LIMIT", _bringupOverlay.frameLimit.selectedSegmentIndex == 1 ? "60" : "30", 1);
         setenv("THEFT4_MOTION_BLUR", _motionBlur.on ? "1" : "0", 1);
         setenv("THEFT4_DEPTH_OF_FIELD", _depthOfField.on ? "1" : "0", 1);
         const char *shadowPresets[] = {"optimized", "original", "enhanced", "ultra"};
@@ -3191,6 +3198,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [_bringupOverlay retireScene];
         _fsrBoost.enabled = NO;
         _bringupOverlay.renderResolution.enabled = NO;
+        _bringupOverlay.frameLimit.enabled = NO;
         _bringupOverlay.sharpening.enabled = NO;
         _bringupOverlay.customTimeCycle.enabled = NO;
         _bringupOverlay.nativeAspect.enabled = NO;
