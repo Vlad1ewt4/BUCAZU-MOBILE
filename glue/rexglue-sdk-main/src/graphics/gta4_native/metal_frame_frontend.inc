@@ -81,7 +81,7 @@ struct Gta4NativeGraphicsSystem::NativeMetalFrameState {
   // exact recipes, new layouts retain the legacy conversion path.
   std::map<NativeMetalVertexConversionPlan,std::shared_ptr<const NativeMetalVertexConversion>> vertex_conversions;
   std::map<theft4::render::Sampler,std::shared_ptr<const theft4::render::Sampler>> samplers;
-  using SamplerRequest = std::array<uint32_t,9>;
+  using SamplerRequest = std::array<uint32_t,7>;
   struct SamplerMemoEntry {
     SamplerRequest request{};
     std::shared_ptr<const theft4::render::Sampler> sampler;

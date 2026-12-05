@@ -330,13 +330,26 @@ id<MTLTexture> PlanAdapter::ImageFor(const render::Image& image,std::string& err
   d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead;
   const auto swizzle=[](render::Swizzle s){return MTLTextureSwizzle(s);};
   d.swizzle=MTLTextureSwizzleChannelsMake(swizzle(image.swizzle[0]),swizzle(image.swizzle[1]),swizzle(image.swizzle[2]),swizzle(image.swizzle[3]));
-  std::vector<TextureUpload> uploads;uploads.reserve(image.mips.size());
+  // A single texture slice fits here, including its full mip chain on iPhone.
+  // Larger cube and array uploads keep the dynamically sized path.
+  std::array<TextureUpload,16> inline_uploads;
+  std::vector<TextureUpload> overflow_uploads;
+  std::span<TextureUpload> uploads;
+  if(image.mips.size()<=inline_uploads.size()) {
+    uploads=std::span(inline_uploads).first(image.mips.size());
+  } else {
+    overflow_uploads.resize(image.mips.size());
+    uploads=overflow_uploads;
+  }
   // The neutral capture records a plane pitch for every image kind. Metal
   // uses bytesPerImage only for volumes; 2D, array and cube slices are already
   // selected by their upload offset and slice number.
-  for(const auto& m:image.mips)uploads.push_back({m.level,m.slice,m.width,m.height,m.depth,
+  for(size_t i=0;i<uploads.size();++i) {
+    const auto& m=image.mips[i];
+    uploads[i]={m.level,m.slice,m.width,m.height,m.depth,
       NSUInteger(m.row_bytes),image.kind==render::ImageKind::Texture3D ? NSUInteger(m.image_bytes) : 0,
-      size_t(m.offset),size_t(m.size)});
+      size_t(m.offset),size_t(m.size)};
+  }
   return resources_.Texture(Version(image.source),d,image.source->value,uploads,error);
 }
 id<MTLTexture> PlanAdapter::ImageFor(const std::shared_ptr<const render::Image>& image,std::string& error) {

@@ -156,17 +156,20 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
     NativeMetalFrameState::SamplerRequest request{};
     NativeMetalFrameState::SamplerMemoEntry* memo_entry=nullptr;
     auto& memo=native_metal_frame_->sampler_memo;
-    if(!trace) {
-      // The subresource helper checks page presence when computing LOD
-      // bounds. Keeping just that bit allows reuse across different textures.
-      auto sampler_fetch=fetch;
-      sampler_fetch.base_address=bool(fetch.base_address&0x1FFFFu);
-      sampler_fetch.mip_address=bool(fetch.mip_address&0x1FFFFu);
+    if(!trace&&(!metadata||metadata->mip_levels)) {
+      // Image addresses, swizzle, and shader LOD bias do not enter the Metal
+      // sampler. Use the same clamp and LOD rules as PrepareNativeSampler.
+      xenos::ClampMode clamp_u,clamp_v,clamp_w;
+      texture_util::GetClampModesForDimension(fetch,clamp_u,clamp_v,clamp_w);
+      uint32_t min_lod,max_lod;
+      texture_util::GetSubresourcesFromFetchConstant(fetch,nullptr,nullptr,nullptr,nullptr,nullptr,&min_lod,&max_lod);
+      const uint32_t clamps=uint32_t(clamp_u)|(uint32_t(clamp_v)<<3)|(uint32_t(clamp_w)<<6);
+      const uint32_t filters=uint32_t(fetch.min_filter)|(uint32_t(fetch.mag_filter)<<2)|
+          (uint32_t(fetch.mip_filter)<<4)|(uint32_t(fetch.aniso_filter)<<6)|(uint32_t(fetch.border_color)<<9);
       const uint32_t traits=uint32_t(bool(metadata))|(uint32_t(font)<<1)|(uint32_t(material)<<2)|
           (uint32_t(linear)<<3)|(uint32_t(caps.mirror_clamp_to_edge)<<4);
-      request={sampler_fetch.dword_0,sampler_fetch.dword_1,sampler_fetch.dword_2,
-          sampler_fetch.dword_3,sampler_fetch.dword_4,sampler_fetch.dword_5,
-          metadata?metadata->mip_levels:0u,traits,std::bit_cast<uint32_t>(float(caps.maximum_anisotropy))};
+      request={clamps,filters,min_lod,max_lod,metadata?metadata->mip_levels:0u,
+          traits,std::bit_cast<uint32_t>(float(caps.maximum_anisotropy))};
       if(!memo)memo=std::make_unique<NativeMetalFrameState::SamplerMemo>();
       const auto hash=XXH3_64bits(request.data(),sizeof(request));
       memo_entry=&(*memo)[hash&(memo->size()-1)];
