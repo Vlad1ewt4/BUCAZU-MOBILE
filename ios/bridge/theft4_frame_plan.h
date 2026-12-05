@@ -205,6 +205,7 @@ std::vector<uint8_t> RedundantAttachmentLoads(const FramePlan&);
 // Worker-owned CPU scratch. Analysis rewrites the result lists, with map
 // nodes confined to this reusable arena. Large inputs use ordinary allocator
 // overflow for that call; no GPU owner or map node escapes the analysis.
+// Apply these results together: eliding a transfer can make its input dead.
 struct FrameAttachmentAnalysis {
   static constexpr size_t kArenaBytes=64*1024;
   std::vector<uint8_t> dead_stores,redundant_loads;

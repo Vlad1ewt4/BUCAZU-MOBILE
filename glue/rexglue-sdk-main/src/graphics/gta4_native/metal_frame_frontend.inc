@@ -18,7 +18,9 @@ struct Gta4NativeGraphicsSystem::NativeMetalFrameState {
                         bool depth_resolved=false;
                         std::set<std::pair<uint32_t,uint32_t>> resolved;
                         uint64_t content_serial=0,packed_source_serial=0;
-                        uint64_t virtual_lifetime=0,packed_allocation=0;};
+                        uint64_t virtual_lifetime=0,packed_allocation=0;
+                        // Derived from the current description and allocation on this worker.
+                        mutable std::optional<theft4::render::SampledSurfaceView> sampled_view;};
   // A handle can have several physical extent/sample variants. Placement
   // ownership identifies the current writer, independently of those allocations.
   NativeTransactionalMap<uint64_t,SurfaceRecord> surfaces;
@@ -563,17 +565,10 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     if(attachment.load==r::Load::Clear)next.contents.insert(view);
     claim(surface);r::AppendClearPass(*plan,std::move(pass));return true;
   };
-  const auto produced_texture=[&](const std::shared_ptr<const NativeTextureResource>& resource) {
-    auto existing=next.textures.find(resource->generation);
+  const auto produced_texture=[&](NativeResourceView<NativeTextureResource> resource) {
     if(!resource->gpu_produced)return reject("Metal produced texture has no GPU resource contract");
-    VkFormat format=ConvertTextureFormat(resource->info.format);
-    // Metal uses float32 depth storage. Packed-depth reconstruction retains the
-    // original encoding and explicitly quantizes to UNORM24 or float24, rather
-    // than treating the host storage bytes as guest depth/stencil bytes.
-    if(format==VK_FORMAT_D24_UNORM_S8_UINT)format=VK_FORMAT_D32_SFLOAT_S8_UINT;
-    const auto lowered=r::source::PixelFormat(format);
-    if(lowered==r::Format::Invalid||lowered>r::Format::Depth32FloatStencil8)
-      return reject("Metal produced texture requires a renderable native format");
+    const auto& textures=std::as_const(next.textures);
+    const auto existing=textures.find(resource->generation);
     uint64_t virtual_lifetime=0,packed_allocation=0;
     {
       const auto* registered=next.virtuals.Find(resource->handle);
@@ -583,39 +578,45 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     }
     const auto* reflection=FindNativeReflectionTexture(reflections,resource->handle,
                                                        resource->info.width+1,resource->info.height+1);
+    const NativeTextureImage* packed_source=nullptr;
     if(resource->packed_depth_source) {
-      const auto parent=next.textures.find(resource->packed_depth_source->generation);
-      if(parent==next.textures.end())return reject("Metal packed alias requires prepared source metadata");
+      const auto parent=textures.find(resource->packed_depth_source->generation);
+      if(parent==textures.end())return reject("Metal packed alias requires prepared source metadata");
       packed_allocation=parent->second.owner->key.id;
+      packed_source=parent->second.description.get();
     }
-    if(existing!=next.textures.end()&&existing->second.virtual_lifetime==virtual_lifetime&&
+    if(existing!=textures.end()&&existing->second.virtual_lifetime==virtual_lifetime&&
        existing->second.packed_allocation==packed_allocation&&existing->second.description->is_reflection==bool(reflection)&&
        (!reflection||SameNativeReflectionRegistration(existing->second.description->reflection,*reflection))) {
       // Immutable resource identity plus registration identity avoids rebuilding
       // CPU descriptions on every draw that samples the same produced texture.
       retain(existing->second.owner);return true;
     }
+    VkFormat format=ConvertTextureFormat(resource->info.format);
+    // Metal uses float32 depth storage. Packed-depth reconstruction retains the
+    // original encoding and explicitly quantizes to UNORM24 or float24, rather
+    // than treating the host storage bytes as guest depth/stencil bytes.
+    if(format==VK_FORMAT_D24_UNORM_S8_UINT)format=VK_FORMAT_D32_SFLOAT_S8_UINT;
+    const auto lowered=r::source::PixelFormat(format);
+    if(lowered==r::Format::Invalid||lowered>r::Format::Depth32FloatStencil8)
+      return reject("Metal produced texture requires a renderable native format");
     PreparedNativeTextureDescription description;
     NativeTextureCapabilities tcaps{caps.max_image_dimension_2d,true,true,
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT|
         VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|
         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT};
-    const NativeTextureImage* packed_source=nullptr;
-    if(resource->packed_depth_source) {
-      const auto parent=next.textures.find(resource->packed_depth_source->generation);
-      if(parent==next.textures.end())return reject("Metal packed alias requires prepared source metadata");
-      packed_source=parent->second.description.get();
-    }
-    if(!PrepareNativeTextureDescription(NativeResourceView<NativeTextureResource>(resource),format,packed_source,tcaps,description,error,&reflections,&next.virtuals))return false;
+    if(!PrepareNativeTextureDescription(resource,format,packed_source,tcaps,description,error,&reflections,&next.virtuals))return false;
     const auto& metadata=*description.image;
-    if(existing!=next.textures.end()) {
+    if(existing!=textures.end()) {
       const auto& old=*existing->second.description;
       if(old.width==metadata.width&&old.height==metadata.height&&old.mip_levels==metadata.mip_levels&&
          old.view_type==metadata.view_type&&old.format==metadata.format&&old.is_reflection==metadata.is_reflection&&
          (!old.is_reflection||SameNativeReflectionRegistration(old.reflection,metadata.reflection))) {
-        existing->second.virtual_lifetime=virtual_lifetime;existing->second.packed_allocation=packed_allocation;
-        existing->second.description=std::shared_ptr<NativeTextureImage>(std::move(description.image));
-        existing->second.description->source.reset();retain(existing->second.owner);return true;
+        auto& record=next.textures.at(resource->generation);
+        record.virtual_lifetime=virtual_lifetime;record.packed_allocation=packed_allocation;
+        record.description=std::shared_ptr<NativeTextureImage>(std::move(description.image));
+        record.description->source.reset();record.sampled_view.reset();
+        retain(record.owner);return true;
       }
       // A virtual/reflection registration can change physical storage without
       // changing the guest resource generation. Retire its old content journal.
@@ -654,24 +655,25 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
         r::AppendClearPass(*plan,std::move(pass));
       }
     auto cpu=std::shared_ptr<NativeTextureImage>(std::move(description.image));cpu->source.reset();
-    auto& record=next.textures[resource->generation];record={resource,surface,std::move(cpu)};
+    auto& record=next.textures[resource->generation];record={resource.Share(),surface,std::move(cpu)};
     record.content_serial=++next_native_metal_content_serial_;
     record.virtual_lifetime=virtual_lifetime;record.packed_allocation=packed_allocation;return true;
   };
-  const auto produced_fetch=[&](const std::shared_ptr<const NativeTextureResource>& resource) {
+  const auto produced_fetch=[&](NativeResourceView<NativeTextureResource> resource) {
     if(!resource->packed_depth_source)return produced_texture(resource);
     const auto& parent=resource->packed_depth_source;
     if(parent->packed_depth_source||!produced_texture(parent))
       return reject("Metal packed alias source must be original resolved depth/stencil storage");
     if(!produced_texture(resource))return false;
-    auto& input=next.textures.at(parent->generation);auto& destination=next.textures.at(resource->generation);
-    const auto& source_storage=*input.owner;const auto& storage=*destination.owner;
+    const auto& input=next.textures.Read(parent->generation);
+    const auto& cached=next.textures.Read(resource->generation);
+    const auto& source_storage=*input.owner;const auto& storage=*cached.owner;
     if(source_storage.format!=r::Format::Depth32FloatStencil8||source_storage.kind!=r::ImageKind::Texture2D||
        source_storage.levels!=1||source_storage.samples!=1||storage.levels!=1||storage.kind!=r::ImageKind::Texture2D||
        storage.format!=r::Format::RGBA8Unorm||storage.width!=source_storage.width||storage.height!=source_storage.height||
        (parent->info.format!=xenos::TextureFormat::k_24_8&&parent->info.format!=xenos::TextureFormat::k_24_8_FLOAT))
       return reject("Metal packed alias encoding or storage shape unsupported");
-    if(destination.packed_source_serial==input.content_serial)return true;
+    if(cached.packed_source_serial==input.content_serial)return true;
     NativeResolveConversionConstants constants;constants.mode=parent->info.format==xenos::TextureFormat::k_24_8_FLOAT;
     constants.flags=resource->fetch.swizzle;
     auto bytes=std::make_shared<r::Bytes>();bytes->generation=++next_native_metal_allocation_;
@@ -685,6 +687,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     r::Attachment attachment;attachment.view={storage.key,0,0,r::Aspect::Color};
     attachment.load=r::Load::Load;attachment.store=r::Store::Store;
     r::Pass pass;pass.colors[0]=attachment;pass.commands.push_back(std::move(draw));r::AppendPass(*plan,std::move(pass));
+    auto& destination=next.textures.at(resource->generation);
     destination.packed_source_serial=input.content_serial;destination.content_serial=++next_native_metal_content_serial_;
     return true;
   };
@@ -723,7 +726,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
   auto& postfx=next.continuity.postfx;
   const auto host_fetch=[&](const NativeCommand& command,uint32_t slot,r::HostFetch& fetch) {
     const auto& resource=command.textures[slot];
-    if(resource&&resource->gpu_produced&&!produced_fetch(NativeResourceView<NativeTextureResource>(resource).Share()))return false;
+    if(resource&&resource->gpu_produced&&!produced_fetch(resource))return false;
     if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(resource),command.texture_fetches[slot],next,caps,fetch,error))return false;
     if(fetch.produced) {
       if(fetch.produced->kind!=r::ImageKind::Texture2D)return reject("Metal host effect requires a 2D input");
@@ -865,7 +868,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       for(uint32_t slots=fetch_mask&((1u<<kTextureStageCount)-1);slots;slots&=slots-1) {
         const uint32_t slot=std::countr_zero(slots);
         if(command.textures[slot]&&command.textures[slot]->gpu_produced&&
-            !produced_fetch(NativeResourceView<NativeTextureResource>(command.textures[slot]).Share()))return false;
+            !produced_fetch(command.textures[slot]))return false;
       }
       r::FrameDraw draw;if(!PrepareNativeMetalDraw(command,target,next,caps,draw,error))return false;
       if(draw.capture) {
@@ -894,9 +897,9 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       if(command.bytes.size()!=sizeof(DepthSurfaceHandoffCommand)||!command.depth_handoff_source)
         return reject("Metal depth handoff command or resolved source missing");
       DepthSurfaceHandoffCommand handoff;std::memcpy(&handoff,command.bytes.data(),sizeof(handoff));
-      const auto resource=NativeResourceView<NativeTextureResource>(command.depth_handoff_source).Share();
+      const NativeResourceView<NativeTextureResource> resource(command.depth_handoff_source);
       if(!produced_texture(resource))return false;
-      const auto& input=next.textures.at(resource->generation);
+      const auto& input=next.textures.Read(resource->generation);
       if(!input.depth_resolved)return reject("Metal depth handoff source has no successful depth resolve");
       auto destination=surface_for(handoff.destination,true);if(!destination)return false;
       if(next.surfaces.at(destination->key.id).is_reflection||input.owner->format!=r::Format::Depth32FloatStencil8||destination->format!=input.owner->format||
@@ -955,7 +958,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
       if(!source_surface)return false;retain(source_surface);
       const auto& source_record=next.surfaces.Read(source_surface->key.id);
       const r::SurfaceView source_view{source_surface->key,0,0,depth?r::Aspect::Depth:r::Aspect::Color};
-      const auto resource=NativeResourceView<NativeTextureResource>(command.resolve_destination).Share();
+      const NativeResourceView<NativeTextureResource> resource(command.resolve_destination);
       if(resource->packed_depth_source)return reject("Metal resolve cannot overwrite a packed-depth view");
       if(!produced_texture(resource))return false;
       auto& destination=next.textures.at(resource->generation);

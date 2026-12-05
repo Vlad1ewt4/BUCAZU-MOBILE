@@ -299,8 +299,8 @@ class Backend final:public render::FrameBackend {
         std::vector<size_t> pass_commands;
         for(size_t i=0;i<submitted.owner->commands.size();++i)
           if(const auto* pass=std::get_if<render::Pass>(&submitted.owner->commands[i])){passes.push_back(pass);pass_commands.push_back(i);}
-        const auto dead_stores=render::DeadAttachmentStores(*submitted.owner);
-        const auto redundant_loads=render::RedundantAttachmentLoads(*submitted.owner);
+        render::FrameAttachmentAnalysis attachments;
+        render::AnalyzeFrameAttachments(*submitted.owner,attachments);
         char summary[512];std::snprintf(summary,sizeof(summary),
           "gta4-metal-gpu-profile: sequence=%llu command-buffer-ms=%.3f pass-samples=%zu passes=%llu copies=%llu original-passes=%zu detail-limit=12 stage-times-overlap=true color-pixel-format-view=false",
           (unsigned long long)submitted.owner->sequence,last_gpu_ms_,timings.size(),
@@ -333,8 +333,8 @@ class Backend final:public render::FrameBackend {
             if(a->resolve)resolves|=1u<<slot;
           };
           for(size_t slot=0;slot<4;++slot)describe(pass.colors[slot],slot);describe(pass.depth,4);describe(pass.stencil,5);
-          stores&=~uint32_t(dead_stores[pass_commands[t.pass]]);
-          loads&=~uint32_t(redundant_loads[pass_commands[t.pass]]);
+          stores&=~uint32_t(attachments.dead_stores[pass_commands[t.pass]]);
+          loads&=~uint32_t(attachments.redundant_loads[pass_commands[t.pass]]);
           char message[1152];std::snprintf(message,sizeof(message),
             "gta4-metal-gpu-pass: sequence=%llu rank=%zu pass=%zu vertex-ms=%.3f fragment-ms=%.3f draws=%zu target=%ux%u samples=%u vs=%016llx ps=%016llx shader-pairs=%zu dominant-draws=%zu host-draws=%zu clears=%zu vertices=%llu indices=%llu formats=%u,%u,%u,%u,%u,%u load-mask=%02x store-mask=%02x resolve-mask=%02x host-mask=%08x profiled=true",
             (unsigned long long)submitted.owner->sequence,rank,t.pass,t.vertex_ms,t.fragment_ms,draws,

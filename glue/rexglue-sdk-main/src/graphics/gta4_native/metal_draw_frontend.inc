@@ -53,19 +53,24 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
       if(resource->gpu_produced) {
         const auto found=frame_state.textures.find(resource->generation);
         if(found==frame_state.textures.end())return reject("Metal GPU-produced fetch allocation missing");
-        metadata=found->second.description.get();const auto& surface=*found->second.owner;
-        r::SampledSurfaceView view;view.surface=surface.key;view.kind=surface.kind;
-        view.levels=surface.levels;view.slices=r::SurfaceSlices(surface);
-        view.aspect=r::SupportsAspect(surface.format,r::Aspect::Depth)?r::Aspect::Depth:r::Aspect::Color;
-        const auto& channels=metadata->view_components;
-        const std::array components{channels.r,channels.g,channels.b,channels.a};
-        for(size_t c=0;c<4;++c) {
-          if(components[c]<VK_COMPONENT_SWIZZLE_IDENTITY||components[c]>VK_COMPONENT_SWIZZLE_A)
-            return reject("Metal produced fetch channel mapping invalid");
-          view.swizzle[c]=components[c]==VK_COMPONENT_SWIZZLE_IDENTITY?r::Swizzle(uint32_t(r::Swizzle::Red)+c):
-              r::Swizzle(uint32_t(components[c])-1);
+        const auto& record=found->second;
+        metadata=record.description.get();
+        if(!record.sampled_view) {
+          const auto& surface=*record.owner;
+          r::SampledSurfaceView view;view.surface=surface.key;view.kind=surface.kind;
+          view.levels=surface.levels;view.slices=r::SurfaceSlices(surface);
+          view.aspect=r::SupportsAspect(surface.format,r::Aspect::Depth)?r::Aspect::Depth:r::Aspect::Color;
+          const auto& channels=metadata->view_components;
+          const std::array components{channels.r,channels.g,channels.b,channels.a};
+          for(size_t c=0;c<4;++c) {
+            if(components[c]<VK_COMPONENT_SWIZZLE_IDENTITY||components[c]>VK_COMPONENT_SWIZZLE_A)
+              return reject("Metal produced fetch channel mapping invalid");
+            view.swizzle[c]=components[c]==VK_COMPONENT_SWIZZLE_IDENTITY?r::Swizzle(uint32_t(r::Swizzle::Red)+c):
+                r::Swizzle(uint32_t(components[c])-1);
+          }
+          record.sampled_view=view;
         }
-        packet.produced=view;
+        packet.produced=record.sampled_view;
       } else {
       auto found=native_metal_frame_->images.find(resource->generation);
       if(found!=native_metal_frame_->images.end()&&!found->second.resource.expired()) {
