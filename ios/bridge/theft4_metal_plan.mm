@@ -350,7 +350,7 @@ id<MTLTexture> PlanAdapter::ImageFor(const render::Image& image,std::string& err
       NSUInteger(m.row_bytes),image.kind==render::ImageKind::Texture3D ? NSUInteger(m.image_bytes) : 0,
       size_t(m.offset),size_t(m.size)};
   }
-  return resources_.Texture(Version(image.source),d,image.source->value,uploads,error);
+  return resources_.Texture(Version(image.source),d,image.source->Data(),uploads,error);
 }
 id<MTLTexture> PlanAdapter::ImageFor(const std::shared_ptr<const render::Image>& image,std::string& error) {
   if(!image||!image->source){error="Missing immutable sampled image owner";return nil;}
@@ -358,7 +358,7 @@ id<MTLTexture> PlanAdapter::ImageFor(const std::shared_ptr<const render::Image>&
       !i->second.owner.owner_before(image)&&!image.owner_before(i->second.owner)) {
     const auto& e=i->second;const auto& d=e.description;
     if(e.source.owner_before(image->source)||image->source.owner_before(e.source)||
-       e.generation!=image->source->generation||e.conversion!=image->source->conversion||e.bytes!=image->source->value.size()||
+       e.generation!=image->source->generation||e.conversion!=image->source->conversion||e.bytes!=image->source->Data().size()||
        d.format!=image->format||d.kind!=image->kind||d.width!=image->width||d.height!=image->height||
        d.depth!=image->depth||d.layers!=image->layers||d.levels!=image->levels||d.swizzle!=image->swizzle||d.mips!=image->mips) {
       error="Metal image owner changed upload/format identity";return nil;
@@ -367,7 +367,7 @@ id<MTLTexture> PlanAdapter::ImageFor(const std::shared_ptr<const render::Image>&
   }
   auto texture=ImageFor(*image,error);if(!texture)return nil;
   ImageEntry entry;entry.owner=image;entry.source=image->source;entry.description=*image;entry.description.source.reset();
-  entry.generation=image->source->generation;entry.conversion=image->source->conversion;entry.bytes=image->source->value.size();entry.texture=texture;
+  entry.generation=image->source->generation;entry.conversion=image->source->conversion;entry.bytes=image->source->Data().size();entry.texture=texture;
   images_.insert_or_assign(image.get(),std::move(entry));return texture;
 }
 id<MTLSamplerState> PlanAdapter::SamplerFor(const render::Sampler& s,std::string& error) {

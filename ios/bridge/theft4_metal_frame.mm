@@ -401,7 +401,9 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   render::AnalyzeFrameAttachments(*plan,impl_->attachments,&surface_index);
   const auto& dead_stores=impl_->attachments.dead_stores;
   const auto& redundant_loads=impl_->attachments.redundant_loads;
+  const auto& dead_color_copies=impl_->attachments.dead_color_copies;
   uint64_t avoided_stores=0,avoided_loads=0,native_copies=0,render_passes=0,image_copies=0,avoided_clear_passes=0;
+  uint64_t avoided_color_copies=0,avoided_color_resolves=0;
   size_t draw_range_index=0;
   const auto validated=clock_now();
   for(const auto& surface:plan->surfaces)
@@ -419,7 +421,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
       const auto dead=dead_stores[index++];
       const auto* pass=std::get_if<render::Pass>(&command);if(!pass)continue;
       const auto profile=profile_index++;
-      if(render::DeadClearPass(*pass,dead))continue;
+      if(render::DeadClearPass(*pass,dead)||render::DeadColorResolvePass(*pass,dead))continue;
       const auto copy=render::IdentityResolveCopy(*plan,*pass,&surface_index);
       if(copy&&(!drawable||copy->destination.surface!=target))continue;
       mapping.push_back(profile);
@@ -440,8 +442,13 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   };
   size_t command_index=0;
   for(const auto& command:plan->commands) {
-    const auto dead=dead_stores[command_index];const auto dead_load=redundant_loads[command_index++];
+    const auto index=command_index++;
+    const auto dead=dead_stores[index];const auto dead_load=redundant_loads[index];
     if(const auto* copy=std::get_if<render::ImageCopy>(&command)) {
+      if(dead_color_copies[index]) {
+        if constexpr(Diagnostics)++avoided_color_copies;
+        continue;
+      }
       auto source=impl_->View(copy->source,error),destination=impl_->View(copy->destination,error);
       if(!source||!destination)return {};
       if constexpr(Diagnostics)++image_copies;
@@ -452,6 +459,10 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
       continue;
     }
     const auto& pass=std::get<render::Pass>(command);
+    if(render::DeadColorResolvePass(pass,dead)) {
+      if constexpr(Diagnostics){++avoided_color_resolves;++avoided_stores;}
+      continue;
+    }
     if(render::DeadClearPass(pass,dead)) {
       if constexpr(Diagnostics){++avoided_clear_passes;avoided_stores+=std::popcount(dead);}
       continue;
@@ -523,6 +534,8 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   timing.buffers_created=after_resources.buffer_creates-before_resources.buffer_creates;
   timing.textures_created=after_resources.texture_creates-before_resources.texture_creates;
   timing.avoided_attachment_stores=avoided_stores;timing.avoided_attachment_loads=avoided_loads;timing.native_identity_copies=native_copies;timing.avoided_clear_passes=avoided_clear_passes;
+  timing.avoided_color_copies=avoided_color_copies;
+  timing.avoided_color_resolves=avoided_color_resolves;
   timing.binding_storage_reuses=impl_->draws.binding_storage_.Hits()-before_bindings_reused;
   timing.binding_storage_fresh=impl_->draws.binding_storage_.Misses()-before_bindings_fresh;
   const auto compiled=impl_->renderer.CompilationStats();

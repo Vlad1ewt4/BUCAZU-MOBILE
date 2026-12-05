@@ -336,7 +336,28 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
     uint64_t generation = 0;
     xenos::xe_gpu_texture_fetch_t fetch{};
     TextureInfo info{};
+#ifdef THEFT4_DIRECT_METAL_BACKEND
+    // The bytes can outlive this generation through an admitted Metal plan.
+    // The upload does not hold the guest resource itself alive.
+    std::shared_ptr<const std::vector<uint8_t>> shared_payload;
+#else
     std::vector<uint8_t> payload;
+#endif
+    const std::vector<uint8_t>& Payload() const {
+#ifdef THEFT4_DIRECT_METAL_BACKEND
+      static const std::vector<uint8_t> empty;
+      return shared_payload ? *shared_payload : empty;
+#else
+      return payload;
+#endif
+    }
+    void SetPayload(std::vector<uint8_t> bytes) {
+#ifdef THEFT4_DIRECT_METAL_BACKEND
+      shared_payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+#else
+      payload = std::move(bytes);
+#endif
+    }
     std::vector<MipLevel> mip_levels;
     NativeTextureOrigin origin = NativeTextureOrigin::kGuestSnapshot;
     uint64_t virtual_lifetime = 0;
@@ -1943,9 +1964,10 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
       const std::shared_ptr<const EnvironmentalDataV1>&,std::string& error,bool diagnostic_scan=false);
   bool PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>,
       const xenos::xe_gpu_texture_fetch_t&,const NativeMetalFrameState&,
-      theft4::render::HostFetch&,std::string& error);
+      const theft4::render::BackendCapabilities&,theft4::render::HostFetch&,std::string& error);
   bool PrepareNativeMetalDraw(const NativeCommand&, const NativeRenderingTarget&,
-      const NativeMetalFrameState&, theft4::render::FrameDraw&, std::string& error);
+      const NativeMetalFrameState&,const theft4::render::BackendCapabilities&,
+      theft4::render::FrameDraw&,std::string& error);
   void ResetNativeMetalFrontend(bool clear_registrations=false);
   void ProcessNativeMetalVirtualRegistration(NativeCommand&);
   void EraseNativeMetalVirtualRegistration(uint32_t handle);

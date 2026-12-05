@@ -50,7 +50,7 @@ struct Gta4NativeGraphicsSystem::NativeMetalFrameState {
     }
   };
   struct BufferSize {size_t operator()(const BytesRecord& e)const{return e.owner->value.size();}};
-  struct ImageSize {size_t operator()(const ImageRecord& e)const{return e.owner->source->value.size();}};
+  struct ImageSize {size_t operator()(const ImageRecord& e)const{return e.owner->source->Data().size();}};
   NativeIncrementalOwnerCache<std::array<uint64_t,8>,BytesRecord,BufferSize,BytesKeyHash> buffers;
   NativeBatchPayloadCache<std::array<uint64_t,8>,theft4::render::Bytes,BytesKeyHash> constant_packets;
   std::array<std::shared_ptr<const theft4::render::Bytes>,2> unused_constants;
@@ -724,7 +724,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
   const auto host_fetch=[&](const NativeCommand& command,uint32_t slot,r::HostFetch& fetch) {
     const auto& resource=command.textures[slot];
     if(resource&&resource->gpu_produced&&!produced_fetch(NativeResourceView<NativeTextureResource>(resource).Share()))return false;
-    if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(resource),command.texture_fetches[slot],next,fetch,error))return false;
+    if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(resource),command.texture_fetches[slot],next,caps,fetch,error))return false;
     if(fetch.produced) {
       if(fetch.produced->kind!=r::ImageKind::Texture2D)return reject("Metal host effect requires a 2D input");
       fetch.produced->level=fetch.produced->slice=0;fetch.produced->levels=fetch.produced->slices=1;
@@ -867,7 +867,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
         if(command.textures[slot]&&command.textures[slot]->gpu_produced&&
             !produced_fetch(NativeResourceView<NativeTextureResource>(command.textures[slot]).Share()))return false;
       }
-      r::FrameDraw draw;if(!PrepareNativeMetalDraw(command,target,next,draw,error))return false;
+      r::FrameDraw draw;if(!PrepareNativeMetalDraw(command,target,next,caps,draw,error))return false;
       if(draw.capture) {
         for(uint32_t i=0;i<kRenderTargetCount;++i)if(pass.colors[i]) {
           const auto& attachment=*pass.colors[i];
@@ -1127,7 +1127,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     if(target.format!=r::Format::BGRA8Unorm)return reject("Metal presentation requires the SDR drawable color contract");
     if(source->gpu_produced&&!produced_fetch(source))return false;
     r::HostFetch input;
-    if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(source),source->fetch,next,input,error))return false;
+    if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(source),source->fetch,next,caps,input,error))return false;
     uint32_t width=0,height=0,logical_width=0,logical_height=0;
     if(input.produced) {
       const auto& texture=next.textures.Read(source->generation);const auto& storage=*texture.owner;

@@ -30,6 +30,18 @@ FramePlan Plan() {
 int main() {
   std::string error;SurfaceContents result;
   {
+    auto capture=DrawFor();
+    auto bytes=std::make_shared<Bytes>();bytes->generation=1;
+    bytes->shared_value=std::make_shared<const std::vector<uint8_t>>(4,255);
+    auto image=std::make_shared<Image>();image->source=bytes;
+    image->format=Format::RGBA8Unorm;image->width=image->height=1;
+    image->mips.push_back({0,0,1,1,1,4,4,0,4});
+    capture->draw.fetches[0].image=image;
+    assert(bytes->value.empty()&&Validate(*capture,error));
+    image->mips[0].offset=1;
+    assert(!Validate(*capture,error));
+  }
+  {
     Pass clear;clear.colors[0]=Color(1);clear.colors[1]=Color(2);
     assert(!DeadClearPass(clear,1));assert(DeadClearPass(clear,3));
     clear.depth=Attachment{};clear.depth->view={{3,1},0,0,Aspect::Depth};clear.depth->store=Store::Store;
@@ -45,6 +57,34 @@ int main() {
     auto masks=DeadAttachmentStores(dependency);assert(!DeadClearPass(seed,masks[0]));
     dependency.commands={seed,overwrite};masks=DeadAttachmentStores(dependency);assert(DeadClearPass(seed,masks[0]));
     assert(!DeadClearPass(overwrite,masks[1])); // Final stored content remains observable.
+  }
+
+  {
+    FramePlan plan;plan.sequence=1;plan.surfaces={SurfaceFor(1),SurfaceFor(2),SurfaceFor(3)};
+    Pass seed;seed.colors[0]=Color(1);
+    Pass replace;replace.colors[0]=Color(2);
+    ImageCopy first{seed.colors[0]->view,replace.colors[0]->view,{},{},{4,4},false};
+    plan.output=first.destination;
+    plan.commands={seed,first,replace};
+    FrameAttachmentAnalysis analysis;
+    assert(ValidateFrame(plan,{},result,error));
+    AnalyzeFrameAttachments(plan,analysis);
+    assert(analysis.dead_color_copies==std::vector<uint8_t>({0,1,0}));
+    auto without_copy=plan;without_copy.commands.erase(without_copy.commands.begin()+1);
+    SurfaceContents without_copy_result;
+    assert(ValidateFrame(without_copy,{},without_copy_result,error)&&without_copy_result==result);
+
+    ImageCopy reader{first.destination,Color(3).view,{},{},{4,4},false};
+    plan.commands={seed,first,reader,replace};
+    assert(ValidateFrame(plan,{},result,error));
+    AnalyzeFrameAttachments(plan,analysis);
+    assert(analysis.dead_color_copies==std::vector<uint8_t>({0,0,0,0}));
+
+    ImageCopy partial=first;partial.extent={2,2};
+    plan.commands={seed,first,partial};
+    assert(ValidateFrame(plan,{},result,error));
+    AnalyzeFrameAttachments(plan,analysis);
+    assert(analysis.dead_color_copies==std::vector<uint8_t>({0,0,0}));
   }
 
   {

@@ -163,9 +163,10 @@ class Backend final:public render::FrameBackend {
         (unsigned long long)resources.prepared_view_hits,(unsigned long long)resources.prepared_view_misses,
         (unsigned long long)resources.frame_upload_buffer_creates,(unsigned long long)resources.frame_upload_buffer_reuses,
         (unsigned long long)resources.frame_upload_resident_bytes);
-      std::fprintf(stderr,"gta4-metal-attachment-performance: present=%llu avoided-stores=%llu avoided-loads=%llu native-identity-copies=%llu binding-storage-reuses=%llu binding-storage-fresh=%llu host-specializations=%zu host-specialization-fallbacks=%zu\n",
+      std::fprintf(stderr,"gta4-metal-attachment-performance: present=%llu avoided-stores=%llu avoided-loads=%llu native-identity-copies=%llu avoided-color-copies=%llu avoided-color-resolves=%llu binding-storage-reuses=%llu binding-storage-fresh=%llu host-specializations=%zu host-specialization-fallbacks=%zu\n",
         (unsigned long long)presentations_,(unsigned long long)t.avoided_attachment_stores,
         (unsigned long long)t.avoided_attachment_loads,(unsigned long long)t.native_identity_copies,
+        (unsigned long long)t.avoided_color_copies,(unsigned long long)t.avoided_color_resolves,
         (unsigned long long)t.binding_storage_reuses,(unsigned long long)t.binding_storage_fresh,
         adapter_->Stats().host_specializations,adapter_->Stats().host_specialization_fallbacks);
       char message[1400];std::snprintf(message,sizeof(message),"gta4-metal-performance: present=%llu wait-ms=%.3f drawable-ms=%.3f validate-ms=%.3f prepare-ms=%.3f encode-ms=%.3f last-gpu-ms=%.3f commands=%llu draws=%llu new-pipelines=%llu new-buffers=%llu new-textures=%llu upload-bytes=%llu binding-calls=%llu avoided-calls=%llu resident-bytes=%zu buffer-cache-bytes=%llu buffer-cache-peak=%llu buffer-evictions=%llu gpu-allocated-bytes=%llu buffer-offset-calls=%llu constant-cache-bytes=%llu constant-evictions=%llu prepared-view-hits=%llu prepared-view-misses=%llu",

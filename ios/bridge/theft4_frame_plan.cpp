@@ -12,10 +12,12 @@ namespace {
 const Surface* LookupSurface(const FramePlan& f,const FrameSurfaceIndex* index,SurfaceKey key) {
   return index?index->Find(key):FindSurface(f,key);
 }
+constexpr uint8_t kCopyOutput = 6; // Render attachments occupy slots 0–5.
 template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& pending,
     std::span<const uint8_t> overwritten_loads,std::vector<uint8_t>& masks,
-    const FrameSurfaceIndex* index=nullptr) {
+    const FrameSurfaceIndex* index=nullptr,std::vector<uint8_t>* dead_color_copies=nullptr) {
   masks.assign(f.commands.size(),0);
+  if(dead_color_copies)dead_color_copies->assign(f.commands.size(),0);
   const auto read=[&](const SampledSurfaceView& view){
     auto found=pending.find(view.surface);if(found==pending.end())return;
     std::erase_if(found->second,[&](const auto& entry){return SampledViewContains(view,entry.first);});
@@ -23,7 +25,10 @@ template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& 
   const auto overwrite=[&](SurfaceView view){
     auto found=pending.find(view.surface);if(found==pending.end())return;
     auto prior=found->second.find(view);if(prior==found->second.end())return;
-    masks[prior->second.command]|=uint8_t(1u<<prior->second.slot);found->second.erase(prior);
+    const auto& output=prior->second;
+    if(output.slot==kCopyOutput)(*dead_color_copies)[output.command]=1;
+    else masks[output.command]|=uint8_t(1u<<output.slot);
+    found->second.erase(prior);
   };
   for(size_t n=0;n<f.commands.size();++n){
     if(const auto* copy=std::get_if<ImageCopy>(&f.commands[n])){
@@ -34,6 +39,10 @@ template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& 
         copy->extent==std::array<uint32_t,2>{std::max(1u,target->width>>copy->destination.level),std::max(1u,target->height>>copy->destination.level)};
       if(full)overwrite(copy->destination);else read(copy->destination);
       if(copy->combined_depth_stencil){auto destination=copy->destination;destination.aspect=Aspect::Stencil;if(full)overwrite(destination);else read(destination);}
+      // An exact full color copy can disappear only if a later overwrite
+      // takes its place before a reader sees it. Final copies stay pending.
+      if(dead_color_copies&&full&&!copy->combined_depth_stencil&&copy->destination.aspect==Aspect::Color)
+        pending[copy->destination.surface][copy->destination]={n,kCopyOutput};
       continue;
     }
     const auto& pass=std::get<Pass>(f.commands[n]);
@@ -46,6 +55,9 @@ template<class PendingMap> void AttachmentStores(const FramePlan& f,PendingMap& 
     const auto attachment=[&](const std::optional<Attachment>& a,uint8_t slot){
       if(!a)return;
       if(a->load==Load::Load&&!(overwritten_loads[n]&(1u<<slot)))read(a->view);else overwrite(a->view);
+      // Admission requires a color resolve to cover its destination mip.
+      // The previous destination value is replaced after the pass's reads.
+      if(a->resolve&&a->resolve->aspect==Aspect::Color)overwrite(*a->resolve);
       // Keep resolves, final stores and partially updated targets intact.
       if(a->store==Store::Store&&!a->resolve)pending[a->view.surface][a->view]={n,slot};
       else if(auto found=pending.find(a->view.surface);found!=pending.end())found->second.erase(a->view);
@@ -110,6 +122,13 @@ bool DeadClearPass(const Pass& pass,uint8_t dead_stores) {
   for(uint8_t slot=0;slot<4;++slot)if(!dead(pass.colors[slot],slot))return false;
   return dead(pass.depth,4)&&dead(pass.stencil,5)&&attachment;
 }
+bool DeadColorResolvePass(const Pass& pass,uint8_t dead_stores) {
+  if(!(dead_stores&1u)||pass.commands.size()!=1||pass.depth||pass.stencil||
+     !pass.colors[0]||pass.colors[0]->resolve||pass.colors[0]->store!=Store::Store||
+     pass.colors[1]||pass.colors[2]||pass.colors[3])return false;
+  const auto* draw=GetHostDraw(pass.commands.front());
+  return draw&&(draw->program==HostProgram::Resolve||draw->program==HostProgram::ResolveMSAA);
+}
 namespace {
 bool FullHostColorOverwrite(const FramePlan& f,const Pass& pass,const HostDraw& host,
                             const FrameSurfaceIndex* index) {
@@ -146,7 +165,7 @@ void AnalyzeFrameAttachments(const FramePlan& f,FrameAttachmentAnalysis& scratch
   AttachmentLoads(f,scratch.redundant_loads,index);
   AttachmentNodeResource nodes{scratch.arena.get(),scratch.kArenaBytes};
   std::pmr::map<SurfaceKey,std::pmr::map<SurfaceView,PendingAttachment>> pending{&nodes};
-  AttachmentStores(f,pending,scratch.redundant_loads,scratch.dead_stores,index);
+  AttachmentStores(f,pending,scratch.redundant_loads,scratch.dead_stores,index,&scratch.dead_color_copies);
 }
 std::optional<ImageCopy> IdentityResolveCopy(const FramePlan& f,const Pass& pass,
                                              const FrameSurfaceIndex* index) {

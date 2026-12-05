@@ -5428,8 +5428,8 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       const auto texture = texture_resources_.find(release.resource);
       if (texture != texture_resources_.end() && texture->second) {
         released_texture_generation = texture->second->generation;
-        released_texture_logical_bytes = texture->second->payload.size();
-        released_texture_retained_bytes = texture->second->payload.capacity();
+        released_texture_logical_bytes = texture->second->Payload().size();
+        released_texture_retained_bytes = texture->second->Payload().capacity();
       }
       erased_texture = texture_resources_.erase(release.resource) != 0;
       dirty_texture_handles_.erase(release.resource);
@@ -6931,7 +6931,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
         resource->content_hash == content_hash &&
         resource->vector_font_id == vector_font_id &&
         resource->vector_font_replacement == wants_vector_font &&
-        (resource->vector_font_replacement || resource->payload == payload)) {
+        (resource->vector_font_replacement || resource->Payload() == payload)) {
       if (ShouldClearNativeTextureDirtyFlag(cache_entry_dirty, true)) {
         dirty_texture_handles_.erase(handle);
       }
@@ -6968,8 +6968,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
     std::vector<uint8_t> mip_alpha = vector_font->alpha;
     uint32_t mip_width = kVectorFontAtlasExtent;
     uint32_t mip_height = kVectorFontAtlasExtent;
-    resource->payload.clear();
-    resource->mip_levels.clear();
+    std::vector<uint8_t> replacement_payload;
     for (uint32_t level = 0; level < kVectorFontMipLevelCount; ++level) {
       NativeTextureResource::MipLevel replacement_mip{};
       replacement_mip.level = level;
@@ -6977,9 +6976,9 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
       replacement_mip.height = mip_height;
       replacement_mip.buffer_row_length = mip_width;
       replacement_mip.buffer_image_height = mip_height;
-      replacement_mip.payload_offset = resource->payload.size();
+      replacement_mip.payload_offset = replacement_payload.size();
       replacement_mip.payload_size = mip_alpha.size();
-      resource->payload.insert(resource->payload.end(), mip_alpha.begin(), mip_alpha.end());
+      replacement_payload.insert(replacement_payload.end(), mip_alpha.begin(), mip_alpha.end());
       resource->mip_levels.push_back(replacement_mip);
 
       if (level + 1 == kVectorFontMipLevelCount) {
@@ -7006,7 +7005,8 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
       mip_height = next_height;
     }
     const uint64_t replacement_hash =
-        XXH3_64bits(resource->payload.data(), resource->payload.size());
+        XXH3_64bits(replacement_payload.data(), replacement_payload.size());
+    resource->SetPayload(std::move(replacement_payload));
     resource->vector_font_replacement = true;
     REXLOG_INFO(
         "gta4-native-font-debug: substitute font={} handle={:08X} generation={} "
@@ -7023,9 +7023,9 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
         uint32_t(stock_info.endianness), stock_info.memory.base_address, payload.size(),
         content_hash, uint32_t(resource->info.format), resource->info.width + 1,
         resource->info.height + 1, resource->info.pitch, resource->mip_levels.size(),
-        resource->payload.size(), replacement_hash);
+        resource->Payload().size(), replacement_hash);
   } else {
-    resource->payload = std::move(payload);
+    resource->SetPayload(std::move(payload));
     resource->mip_levels = std::move(mip_levels);
   }
   if (existing != texture_resources_.end() && existing->second &&
@@ -7040,7 +7040,7 @@ Gta4NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
       memory::ResourceKind::kTextureResource,
       replacing ? memory::LifecycleAction::kReplace : memory::LifecycleAction::kCreate,
       replacing ? memory::LifecycleReason::kContentChanged : memory::LifecycleReason::kCacheMiss,
-      handle, resource->generation, 0, resource->payload.size(), resource->payload.capacity(), 0,
+      handle, resource->generation, 0, resource->Payload().size(), resource->Payload().capacity(), 0,
       g_native_memory_profile_event_frame.load(std::memory_order_relaxed),
       uint32_t(resource->info.format));
   return resource;
@@ -7852,7 +7852,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
               flushed_pending_frame, first_texture ? first_texture->handle : 0,
               first_texture ? first_texture->generation : 0,
               first_texture ? first_texture->content_hash : 0,
-              first_texture ? first_texture->payload.size() : 0,
+              first_texture ? first_texture->Payload().size() : 0,
               first_texture ? first_texture->gpu_produced : false,
               resolve_destination ? resolve_destination->handle : 0,
               resolve_destination ? resolve_destination->generation : 0);
@@ -12279,9 +12279,9 @@ void Gta4NativeGraphicsSystem::CaptureNativeRetainedResources(uint32_t submitted
       resource.kind = memory::ResourceKind::kTextureResource;
       resource.identity = handle;
       resource.generation = texture->generation;
-      resource.logical_bytes = texture->payload.size();
+      resource.logical_bytes = texture->Payload().size();
       resource.retained_bytes =
-          texture->payload.capacity() +
+          texture->Payload().capacity() +
           texture->mip_levels.capacity() * sizeof(NativeTextureResource::MipLevel);
       resource.pending_release = superseded_generations.contains(texture->generation);
       resource.auxiliary = uint32_t(texture->info.format);
@@ -12521,8 +12521,8 @@ memory::Snapshot Gta4NativeGraphicsSystem::CollectNativeMemorySnapshot(uint32_t 
     if (!texture || !unique_texture_resources.insert(texture).second) {
       return;
     }
-    texture_payload_capacity += texture->payload.capacity();
-    texture_payload_size += texture->payload.size();
+    texture_payload_capacity += texture->Payload().capacity();
+    texture_payload_size += texture->Payload().size();
     texture_metadata_capacity +=
         texture->mip_levels.capacity() * sizeof(NativeTextureResource::MipLevel);
   };
@@ -17705,12 +17705,12 @@ bool Gta4NativeGraphicsSystem::EnsureFrameUploadCapacity(
 
   std::unordered_set<uint64_t> pending_texture_generations;
   auto add_texture = [&](const std::shared_ptr<const NativeTextureResource>& texture) {
-    if (!texture || texture->gpu_produced || texture->payload.empty() ||
+    if (!texture || texture->gpu_produced || texture->Payload().empty() ||
         native_texture_images_.contains(texture->generation) ||
         !pending_texture_generations.insert(texture->generation).second) {
       return;
     }
-    add_allocation(VkDeviceSize(texture->payload.size()), 16);
+    add_allocation(VkDeviceSize(texture->Payload().size()), 16);
   };
   add_texture(present_source);
 
@@ -17996,7 +17996,7 @@ void Gta4NativeGraphicsSystem::DestroyNativeTextureImage(NativeTextureImage& ima
       memory::ResourceKind::kTextureImage, memory::LifecycleAction::kDestroy,
       memory::LifecycleReason::kNone, image.source ? image.source->handle : 0,
       image.source ? image.source->generation : 0, 0,
-      image.source ? image.source->payload.size() : 0,
+      image.source ? image.source->Payload().size() : 0,
       image.mip_views.capacity() * sizeof(decltype(image.mip_views)::value_type),
       image.allocation_size, image.last_used_frame, uint32_t(image.format));
   auto* vulkan_provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
@@ -18038,7 +18038,7 @@ void Gta4NativeGraphicsSystem::DestroyNativeTextureImage(NativeTextureImage& ima
   }
   if (image_allocation_pool_enabled_ && image.memory_accounted && image.allocation_pool_compatible &&
       image.resource.image && image.resource.memory && image.source &&
-      CanDiscardNativeTextureImageContents(image.source->gpu_produced, !image.source->payload.empty()) &&
+      CanDiscardNativeTextureImageContents(image.source->gpu_produced, !image.source->Payload().empty()) &&
       texture_allocation_pool_.Retain(image.allocation_key,
           {image.resource,image.allocation_size,image.memory_type,image.memory_heap}, image.allocation_size,
           image.last_used_submission, completed_command_buffer_submission_, active_texture_frame_)) {
@@ -18416,7 +18416,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
           "gta4-native-diag: texture image reject #{} reason={} handle={:08X} generation={} "
           "gpu-produced={} payload={} format={} dimension={} base={:08X} size={}x{}",
           count, reason, texture ? texture->handle : 0, texture ? texture->generation : 0,
-          texture ? texture->gpu_produced : false, texture ? texture->payload.size() : 0,
+          texture ? texture->gpu_produced : false, texture ? texture->Payload().size() : 0,
           texture ? uint32_t(texture->info.format) : 0,
           texture ? uint32_t(texture->info.dimension) : 0,
           texture ? texture->info.memory.base_address : 0, texture ? texture->info.width + 1 : 0,
@@ -18453,7 +18453,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
   if (format == VK_FORMAT_UNDEFINED) {
     return reject("format");
   }
-  if (!texture->gpu_produced && texture->payload.empty()) {
+  if (!texture->gpu_produced && texture->Payload().empty()) {
     return reject("empty-payload");
   }
   // Xenos packs stencil with UNORM24 or float24 depth. A Vulkan depth copy
@@ -18472,7 +18472,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
 #ifdef THEFT4_BC_TEXTURE_COMPATIBILITY
   std::vector<uint8_t> converted_payload;
   std::vector<NativeTextureResource::MipLevel> converted_mips;
-  const std::vector<uint8_t>* upload_payload = &texture->payload;
+  const std::vector<uint8_t>* upload_payload = &texture->Payload();
   const std::vector<NativeTextureResource::MipLevel>* upload_mips = &texture->mip_levels;
   const bool source_supported =
       (format_properties.optimalTilingFeatures & kRequiredTextureFeatures) ==
@@ -18499,7 +18499,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
     }
     theft4::astc::Input input{source_format, texture->content_hash,
                               texture->info.width + 1, texture->info.height + 1,
-                              texture->payload, source_mips};
+                              texture->Payload(), source_mips};
     const char* root_setting = std::getenv("THEFT4_ASTC_PREPARATION_ROOT");
     const std::filesystem::path root = root_setting && *root_setting
                                            ? std::filesystem::path(root_setting)
@@ -18584,7 +18584,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
 #ifdef THEFT4_BC_TEXTURE_COMPATIBILITY
     CaptureMetalTexture(*image, *upload_payload, *upload_mips);
 #else
-    CaptureMetalTexture(*image, texture->payload, texture->mip_levels);
+    CaptureMetalTexture(*image, texture->Payload(), texture->mip_levels);
 #endif
   };
   capture_prepared_texture();
@@ -18694,7 +18694,7 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
     const auto& payload_to_upload = *upload_payload;
     const auto& mips_to_upload = *upload_mips;
     #else
-    const auto& payload_to_upload = texture->payload;
+    const auto& payload_to_upload = texture->Payload();
     const auto& mips_to_upload = texture->mip_levels;
     #endif
     if (!AllocateUpload(payload_to_upload.size(), 16, upload, NativeUploadKind::kTexture)) {
@@ -18743,8 +18743,8 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
           "row-length={} image-height={} extent={}x{}x{} swizzle={},{},{},{}",
           texture->vector_font_id, texture->handle, texture->generation, uint32_t(image->format),
           image->logical_width, image->logical_height, image->width, image->height,
-          image->guest_mip_levels, image->mip_levels, texture->payload.size(),
-          XXH3_64bits(texture->payload.data(), texture->payload.size()), copies.size(),
+          image->guest_mip_levels, image->mip_levels, texture->Payload().size(),
+          XXH3_64bits(texture->Payload().data(), texture->Payload().size()), copies.size(),
           first_copy.bufferOffset, first_copy.bufferRowLength, first_copy.bufferImageHeight,
           first_copy.imageExtent.width, first_copy.imageExtent.height, first_copy.imageExtent.depth,
           uint32_t(view_info.components.r), uint32_t(view_info.components.g),
@@ -18848,16 +18848,16 @@ Gta4NativeGraphicsSystem::NativeTextureImage* Gta4NativeGraphicsSystem::GetOrCre
     accounted_texture_bytes_[result->memory_heap] += result->allocation_size;
     result->memory_accounted = true;
   }
-  if (CanDiscardNativeTextureImageContents(texture->gpu_produced, !texture->payload.empty()))
+  if (CanDiscardNativeTextureImageContents(texture->gpu_produced, !texture->Payload().empty()))
     texture_eviction_scan_.Insert(texture->generation);
   native_texture_images_.emplace(texture->generation, std::move(image));
   if (texture->packed_depth_source) packed_alias_generations_.insert(texture->generation);
   TraceTvImageLifecycle("image-created", *result,
-      texture->payload.empty() ? "deterministic-initialization-no-cpu-payload" : "cpu-payload-upload");
+      texture->Payload().empty() ? "deterministic-initialization-no-cpu-payload" : "cpu-payload-upload");
   RecordNativeMemoryLifecycle(
       memory::ResourceKind::kTextureImage, memory::LifecycleAction::kCreate,
       memory::LifecycleReason::kCacheMiss, texture->handle, texture->generation, 0,
-      texture->payload.size(), result->mip_views.capacity() * sizeof(VkImageView),
+      texture->Payload().size(), result->mip_views.capacity() * sizeof(VkImageView),
       result->allocation_size, result->last_used_frame, uint32_t(result->format));
   if (result->is_reflection) {
     REXLOG_INFO(
@@ -19746,7 +19746,7 @@ bool Gta4NativeGraphicsSystem::PrepareFrameTextures(VkCommandBuffer command_buff
                 command.textures[stage]->content_hash,
                 uint32_t(command.textures[stage]->info.format),
                 command.textures[stage]->info.width + 1, command.textures[stage]->info.height + 1,
-                command.textures[stage]->payload.size(), guest_mip_min, guest_mip_max,
+                command.textures[stage]->Payload().size(), guest_mip_min, guest_mip_max,
                 image->guest_mip_levels, image->mip_levels, fetch.swizzle, fetch.dword_0,
                 fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
                 uint32_t(effective_sampler_key.min_filter),
@@ -20353,7 +20353,7 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
   std::vector<Candidate> candidates;
   auto consider = [&](uint64_t generation, const NativeTextureImage* image) {
     if (!image || !image->source ||
-        !CanDiscardNativeTextureImageContents(image->source->gpu_produced, !image->source->payload.empty()) ||
+        !CanDiscardNativeTextureImageContents(image->source->gpu_produced, !image->source->Payload().empty()) ||
         protected_texture_generations_.contains(generation)) return;
     if (!allocation_recovery && !ShouldEvictNativeTextureCandidate(false, true, submitted_frame,
           image->last_used_frame, ios_pressure ? 60 : kNativeTextureCacheRetentionFrames)) return;
@@ -20410,7 +20410,7 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
       const auto image = native_texture_images_.find(candidate.key.generation);
       if (image == native_texture_images_.end() || !image->second || !image->second->source ||
           !CanDiscardNativeTextureImageContents(image->second->source->gpu_produced,
-                                                !image->second->source->payload.empty())) {
+                                                !image->second->source->Payload().empty())) {
         continue;
       }
       const bool budget_pressure =
@@ -20449,7 +20449,7 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
           : budget_pressure   ? memory::LifecycleReason::kBudgetPressure
                               : memory::LifecycleReason::kUnused,
           evicted && evicted->source ? evicted->source->handle : 0, candidate.key.generation, 0,
-          evicted && evicted->source ? evicted->source->payload.size() : 0, 0,
+          evicted && evicted->source ? evicted->source->Payload().size() : 0, 0,
           candidate.allocation_size, evicted ? evicted->last_used_frame : 0);
       ++texture_image_eviction_count_;
       texture_image_evicted_bytes_ += candidate.allocation_size;
@@ -20485,8 +20485,8 @@ void Gta4NativeGraphicsSystem::EvictNativeTextureImages(uint32_t submitted_frame
                                   memory::LifecycleAction::kDestroy,
                                   allocation_recovery ? memory::LifecycleReason::kAllocationRecovery
                                                       : memory::LifecycleReason::kUnused,
-                                  handle, generation, 0, resource->second->payload.size(),
-                                  resource->second->payload.capacity(), 0, submitted_frame,
+                                  handle, generation, 0, resource->second->Payload().size(),
+                                  resource->second->Payload().capacity(), 0, submitted_frame,
                                   uint32_t(resource->second->info.format));
       texture_resources_.erase(resource);
       dirty_texture_handles_.erase(handle);
@@ -20538,7 +20538,7 @@ void Gta4NativeGraphicsSystem::ReleaseUnusedTextureImages(
             memory::ResourceKind::kTextureImage, memory::LifecycleAction::kEvict,
             memory::LifecycleReason::kGuestRelease,
             image->second->source ? image->second->source->handle : 0, generation, 0,
-            image->second->source ? image->second->source->payload.size() : 0, 0,
+            image->second->source ? image->second->source->Payload().size() : 0, 0,
             image->second->allocation_size, image->second->last_used_frame);
         RetireNativeTextureImage(std::move(image->second));
         native_texture_images_.erase(image);
@@ -23487,9 +23487,9 @@ bool Gta4NativeGraphicsSystem::BindCommonDrawState(
     if (cutout_records < 256 && texture && texture->info.width + 1 == 256 &&
         texture->info.height + 1 == 128 && !texture->mip_levels.empty()) {
       const auto& mip = texture->mip_levels.front();
-      if (mip.level == 0 && mip.payload_offset <= texture->payload.size() &&
-          mip.payload_size <= texture->payload.size() - mip.payload_offset) {
-        const uint64_t base_hash = XXH3_64bits(texture->payload.data() + mip.payload_offset,
+      if (mip.level == 0 && mip.payload_offset <= texture->Payload().size() &&
+          mip.payload_size <= texture->Payload().size() - mip.payload_offset) {
+        const uint64_t base_hash = XXH3_64bits(texture->Payload().data() + mip.payload_offset,
                                              mip.payload_size);
         // Selection only: never alter a material or state based on this hash.
         // It is the installed CI_boardwalk2 base-level asset payload.
@@ -24088,8 +24088,8 @@ bool Gta4NativeGraphicsSystem::RecordPrimitiveUp(VkCommandBuffer command_buffer,
                                                    command.device_snapshot.size());
       const std::shared_ptr<const NativeTextureResource>& stage_zero = command.textures[0];
       const bool texture_written =
-          stage_zero && !stage_zero->payload.empty() &&
-          write_artifact(texture_path, stage_zero->payload.data(), stage_zero->payload.size());
+          stage_zero && !stage_zero->Payload().empty() &&
+          write_artifact(texture_path, stage_zero->Payload().data(), stage_zero->Payload().size());
       REXLOG_WARN(
           "gta4-native-cause: point={} frame={} cmd={} "
           "draw={:016X} capture={} primitive={} vertices={} stride={} payload={} "
@@ -24117,7 +24117,7 @@ bool Gta4NativeGraphicsSystem::RecordPrimitiveUp(VkCommandBuffer command_buffer,
           stage_zero ? stage_zero->info.width + 1 : 0, stage_zero ? stage_zero->info.height + 1 : 0,
           stage_zero ? stage_zero->info.pitch : 0, stage_zero ? stage_zero->info.is_tiled : false,
           stage_zero ? uint32_t(stage_zero->info.endianness) : 0,
-          stage_zero ? stage_zero->payload.size() : 0,
+          stage_zero ? stage_zero->Payload().size() : 0,
           guest_written && host_written && snapshot_written && texture_written ? "written"
                                                                                : "failed",
           guest_path, host_path, snapshot_path, texture_path);
@@ -29406,8 +29406,8 @@ void Gta4NativeGraphicsSystem::LogVectorFontDraw(const NativeCommand& command,
         "fetch={:08X},{:08X},{:08X},{:08X},{:08X},{:08X}",
         trace, stage, texture->vector_font_id, texture->handle, texture->generation,
         texture->content_hash, texture->info.width + 1, texture->info.height + 1,
-        uint32_t(texture->info.format), texture->payload.size(),
-        XXH3_64bits(texture->payload.data(), texture->payload.size()),
+        uint32_t(texture->info.format), texture->Payload().size(),
+        XXH3_64bits(texture->Payload().data(), texture->Payload().size()),
         command.texture_descriptor_indices[stage], command.sampler_descriptor_indices[stage],
         fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
   }
@@ -33905,14 +33905,14 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       if (translucent_category == "gbuffer-write" && texture_stage == 0 &&
           image->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK) {
         constexpr size_t kBc1BlockBytes = 8;
-        const size_t complete_block_count = texture.payload.size() / kBc1BlockBytes;
+        const size_t complete_block_count = texture.Payload().size() / kBc1BlockBytes;
         size_t nonzero_byte_count = 0;
         size_t nonzero_block_count = 0;
-        for (const uint8_t byte : texture.payload) {
+        for (const uint8_t byte : texture.Payload()) {
           nonzero_byte_count += byte != 0;
         }
         for (size_t block_index = 0; block_index < complete_block_count; ++block_index) {
-          const uint8_t* block = texture.payload.data() + block_index * kBc1BlockBytes;
+          const uint8_t* block = texture.Payload().data() + block_index * kBc1BlockBytes;
           bool nonzero = false;
           for (size_t byte_index = 0; byte_index < kBc1BlockBytes; ++byte_index) {
             nonzero |= block[byte_index] != 0;
@@ -33922,7 +33922,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         auto read_block = [&](size_t block_index) {
           uint64_t value = 0;
           if (block_index < complete_block_count) {
-            std::memcpy(&value, texture.payload.data() + block_index * kBc1BlockBytes,
+            std::memcpy(&value, texture.Payload().data() + block_index * kBc1BlockBytes,
                         sizeof(value));
           }
           return value;
@@ -33950,7 +33950,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
             uint32_t(texture.info.format), uint32_t(image->format), texture.info.width + 1,
             texture.info.height + 1, texture.info.pitch, texture.info.is_tiled,
             uint32_t(texture.info.endianness), texture.fetch.swizzle, texture.gpu_produced,
-            texture.payload.size(), nonzero_byte_count, complete_block_count, nonzero_block_count,
+            texture.Payload().size(), nonzero_byte_count, complete_block_count, nonzero_block_count,
             read_block(0), middle_block_index, read_block(middle_block_index), last_block_index,
             read_block(last_block_index), texture.mip_levels.size(), first_mip.level,
             first_mip.width, first_mip.height, first_mip.payload_offset, first_mip.payload_size,

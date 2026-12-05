@@ -197,15 +197,18 @@ std::vector<uint8_t> DeadAttachmentStores(const FramePlan&);
 // A clear-only pass can disappear only if every attachment result is discarded
 // or proven overwritten before its next read. Resolves and all draws remain.
 bool DeadClearPass(const Pass&,uint8_t dead_stores);
+// A color-only copy shader may be skipped when its sole output is overwritten.
+bool DeadColorResolvePass(const Pass&,uint8_t dead_stores);
 // Applied after admission. Only host utilities proven to overwrite every
 // color pixel can omit the preceding attachment load/clear.
 std::vector<uint8_t> RedundantAttachmentLoads(const FramePlan&);
-// Worker-owned CPU scratch. Analysis rewrites both result lists, with map
+// Worker-owned CPU scratch. Analysis rewrites the result lists, with map
 // nodes confined to this reusable arena. Large inputs use ordinary allocator
 // overflow for that call; no GPU owner or map node escapes the analysis.
 struct FrameAttachmentAnalysis {
   static constexpr size_t kArenaBytes=64*1024;
   std::vector<uint8_t> dead_stores,redundant_loads;
+  std::vector<uint8_t> dead_color_copies;
   std::unique_ptr<std::byte[]> arena=std::make_unique<std::byte[]>(kArenaBytes);
 };
 void AnalyzeFrameAttachments(const FramePlan&,FrameAttachmentAnalysis&,

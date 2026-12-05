@@ -38,11 +38,12 @@ const std::shared_ptr<const theft4::render::Bytes>& Gta4NativeGraphicsSystem::Pr
 
 bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
     NativeResourceView<NativeTextureResource> resource_view,const xenos::xe_gpu_texture_fetch_t& fetch,
-    const NativeMetalFrameState& frame_state,theft4::render::HostFetch& output,std::string& error) {
+    const NativeMetalFrameState& frame_state,const theft4::render::BackendCapabilities& caps,
+    theft4::render::HostFetch& output,std::string& error) {
   namespace r=theft4::render;
   const auto reject=[&](const char* reason){error=reason;return false;};
   if(!native_metal_frame_||!frame_backend_)return reject("Metal fetch CPU state unavailable");
-  const auto caps=frame_backend_->Capabilities();output={};
+  output={};
   r::HostFetch packet;
     const auto* resource=resource_view.get();
     // The draw's owner page and the frame's texture caches stay live throughout
@@ -76,7 +77,7 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         VkFormat format=ConvertTextureFormat(resource->info.format);
         if(format==VK_FORMAT_UNDEFINED||format==VK_FORMAT_D24_UNORM_S8_UINT||format==VK_FORMAT_D32_SFLOAT_S8_UINT)
           return reject("Metal static texture format unavailable");
-        std::span<const uint8_t> payload=resource->payload;
+        std::span<const uint8_t> payload=resource->Payload();
         std::vector<uint8_t> converted_payload;
         std::vector<r::source::TextureUploadMip> mips;
         mips.reserve(resource->mip_levels.size());
@@ -132,11 +133,10 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
         auto bytes=std::make_shared<r::Bytes>();
         bytes->generation=++next_native_metal_allocation_;
         bytes->conversion={uint64_t(format),m.width,m.height,m.mip_levels};
-        // Prepared texture bytes are exclusively owned by this draw producer.
-        // Move that allocation into the immutable packet before the upload.
+        // Keep the original snapshot's allocation or move the converted bytes.
         if(!converted_payload.empty())bytes->value=std::move(converted_payload);
-        else bytes->value.assign(payload.begin(),payload.end());
-        light::Add(light::MetalStaticImageBytes,bytes->value.size());
+        else bytes->shared_value=resource->shared_payload;
+        light::Add(light::MetalStaticImageBytes,bytes->Data().size());
         image->source=std::move(bytes);
         auto description_owner=std::shared_ptr<NativeTextureImage>(std::move(description.image));
         metadata=description_owner.get();metadata->source.reset();
@@ -205,13 +205,13 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalFetch(
 // immutable CPU snapshots; it never creates or reads Vulkan driver objects.
 bool Gta4NativeGraphicsSystem::PrepareNativeMetalDraw(
     const NativeCommand& command,const NativeRenderingTarget& target,
-    const NativeMetalFrameState& frame_state,theft4::render::FrameDraw& output,std::string& error) {
+    const NativeMetalFrameState& frame_state,const theft4::render::BackendCapabilities& caps,
+    theft4::render::FrameDraw& output,std::string& error) {
   namespace r=theft4::render;
   const auto reject=[&](const char* reason){error=reason;return false;};
   if(!frame_backend_ || !native_metal_frame_ || !command.pipeline_state || !command.shader_state)
     return reject("Metal draw CPU state unavailable");
   const auto& state=*command.pipeline_state;const auto& fixed=command.fixed_function_state;
-  const auto caps=frame_backend_->Capabilities();
   uint32_t primitive=0,first=0,count=0,up_stride=0,start_index=0,marker=0;
   int32_t base_vertex=0;bool indexed=false,restart=false;
   if(command.type==CommandType::kDrawPrimitive) {
@@ -660,7 +660,7 @@ bool Gta4NativeGraphicsSystem::PrepareNativeMetalDraw(
   for(uint32_t slots=used&((1u<<kTextureStageCount)-1);slots;slots&=slots-1) {
     const uint32_t slot=std::countr_zero(slots);
     r::HostFetch fetch;if(!PrepareNativeMetalFetch(NativeResourceView<NativeTextureResource>(command.textures[slot]),
-        command.texture_fetches[slot],frame_state,fetch,error))return false;
+        command.texture_fetches[slot],frame_state,caps,fetch,error))return false;
     draw.fetches[slot]={std::move(fetch.image),std::move(fetch.sampler)};
     result.produced.Set(slot,fetch.produced);
   }

@@ -53,7 +53,7 @@ struct Encoder {
     if(auto it=indices.find(source.get());it!=indices.end())return it->second;
     const auto i=blobs.size();indices.emplace(source.get(),i);
     blobs.push_back({{"generation",source->generation},{"conversion",source->conversion},
-        {"bytes",json::binary(source->value)}});return i;
+        {"bytes",json::binary(source->Data())}});return i;
   }
   json BufferValue(const Buffer& b) {
     return b.source ? json{{"source",Source(b.source)},{"offset",b.offset},{"length",b.length}} : json(nullptr);
@@ -145,13 +145,14 @@ bool ValidateSampler(const Sampler& s,std::string& error) {
   error.clear();return true;
 }
 bool ValidateImage(const Image& i,std::string& error) {
-  if(!i.source||!i.source->generation||i.source->value.empty()||i.source->value.size()>kBlobLimit||
+  const size_t payload_size=i.source?i.source->Data().size():0;
+  if(!payload_size||payload_size>kBlobLimit||!i.source->generation||
      !Enum(i.format)||i.format==Format::Invalid||!Enum(i.kind)||!i.width||!i.height||
      !i.depth||!i.layers||!i.levels||i.width>16384||i.height>16384||i.depth>2048||i.layers>2048||
      i.levels>15||i.mips.empty()||i.mips.size()>2048)return Error(error,"Invalid game sampled image");
   for(auto swizzle:i.swizzle)if(!Enum(swizzle))return Error(error,"Invalid game image swizzle");
   for(const auto& m:i.mips)if(m.level>=i.levels||!m.width||!m.height||!m.depth||!m.row_bytes||
-     !m.image_bytes||m.offset>i.source->value.size()||!m.size||m.size>i.source->value.size()-m.offset)
+     !m.image_bytes||m.offset>payload_size||!m.size||m.size>payload_size-m.offset)
     return Error(error,"Invalid game image mip payload");
   error.clear();return true;
 }
@@ -345,9 +346,10 @@ bool Validate(const Capture& capture, std::string& error,DrawValidationIssue* is
   size_t total=0;
   const auto add=[&](const std::shared_ptr<const Bytes>& b) {
     if(!b)return true;
-    if(!b->generation||b->value.empty()||b->value.size()>kBlobLimit)return false;
+    const size_t payload_size=b->Data().size();
+    if(!b->generation||!payload_size||payload_size>kBlobLimit)return false;
     if(std::find(sources.begin(),sources.begin()+source_count,b.get())==sources.begin()+source_count) {
-      sources[source_count++]=b.get();total+=b->value.size();
+      sources[source_count++]=b.get();total+=payload_size;
     }
     return total<=kFileLimit;
   };
