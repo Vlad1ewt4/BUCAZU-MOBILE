@@ -565,8 +565,20 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     if(attachment.load==r::Load::Clear)next.contents.insert(view);
     claim(surface);r::AppendClearPass(*plan,std::move(pass));return true;
   };
+  // Ordinary produced textures keep their allocation until the batch changes a
+  // resource registration. The plan already retains each successful lookup.
+  // Packed aliases still need to check their parent's current storage and data.
+  std::array<const NativeTextureResource*,256> prepared_textures{};
   const auto produced_texture=[&](NativeResourceView<NativeTextureResource> resource) {
     if(!resource->gpu_produced)return reject("Metal produced texture has no GPU resource contract");
+    auto& prepared=prepared_textures[resource->generation%prepared_textures.size()];
+    const bool ordinary=!resource->packed_depth_source;
+    if(ordinary&&prepared==resource.get())return true;
+    const auto retain_produced=[&](const std::shared_ptr<const r::Surface>& surface) {
+      retain(surface);
+      if(ordinary)prepared=resource.get();
+      return true;
+    };
     const auto& textures=std::as_const(next.textures);
     const auto existing=textures.find(resource->generation);
     uint64_t virtual_lifetime=0,packed_allocation=0;
@@ -590,7 +602,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
        (!reflection||SameNativeReflectionRegistration(existing->second.description->reflection,*reflection))) {
       // Immutable resource identity plus registration identity avoids rebuilding
       // CPU descriptions on every draw that samples the same produced texture.
-      retain(existing->second.owner);return true;
+      return retain_produced(existing->second.owner);
     }
     VkFormat format=ConvertTextureFormat(resource->info.format);
     // Metal uses float32 depth storage. Packed-depth reconstruction retains the
@@ -616,7 +628,7 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
         record.virtual_lifetime=virtual_lifetime;record.packed_allocation=packed_allocation;
         record.description=std::shared_ptr<NativeTextureImage>(std::move(description.image));
         record.description->source.reset();record.sampled_view.reset();
-        retain(record.owner);return true;
+        return retain_produced(record.owner);
       }
       // A virtual/reflection registration can change physical storage without
       // changing the guest resource generation. Retire its old content journal.
@@ -657,7 +669,9 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     auto cpu=std::shared_ptr<NativeTextureImage>(std::move(description.image));cpu->source.reset();
     auto& record=next.textures[resource->generation];record={resource.Share(),surface,std::move(cpu)};
     record.content_serial=++next_native_metal_content_serial_;
-    record.virtual_lifetime=virtual_lifetime;record.packed_allocation=packed_allocation;return true;
+    record.virtual_lifetime=virtual_lifetime;record.packed_allocation=packed_allocation;
+    if(ordinary)prepared=resource.get(); // New storage was retained before its initial clears.
+    return true;
   };
   const auto produced_fetch=[&](NativeResourceView<NativeTextureResource> resource) {
     if(!resource->packed_depth_source)return produced_texture(resource);
@@ -784,13 +798,17 @@ bool Gta4NativeGraphicsSystem::PublishNativeMetalFrame(
     if(command.type==CommandType::kRegisterVirtualResource) {
       if(!command.virtual_registration)return reject("Metal virtual registration lacks its captured identity");
       const auto& record=*command.virtual_registration;
-      if(next.virtuals.ApplyCapturedRecord(record))next.Release(record.resource);
+      if(next.virtuals.ApplyCapturedRecord(record)) {
+        prepared_textures.fill(nullptr);
+        next.Release(record.resource);
+      }
       return true;
     }
     if(command.type==CommandType::kReleaseResource) {
       ReleaseResourceCommand release{};std::memcpy(&release,command.bytes.data(),sizeof(release));
       EraseNativeReflectionRegistration(reflections,release.resource);
       next.virtuals.Erase(release.resource);next.Release(release.resource);
+      prepared_textures.fill(nullptr);
       return true;
     }
     if(command.type==CommandType::kDrawPrimitive || command.type==CommandType::kDrawPrimitiveUp ||

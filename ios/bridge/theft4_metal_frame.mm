@@ -408,6 +408,22 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
   const auto validated=clock_now();
   for(const auto& surface:plan->surfaces)
     if(!impl_->Ensure(surface,drawable&&surface->key==target ? drawable.texture : nil,error))return {};
+  // Mutable allocations are stable for the rest of this submission. Remember
+  // their exact sampled views so repeated draws avoid tree lookups and view
+  // reconstruction checks. Keep no entries across drawable or owner changes.
+  struct SampledBinding {
+    render::SampledSurfaceView view;
+    id<MTLTexture> texture=nil;
+  };
+  std::array<SampledBinding,128> sampled_bindings;
+  const auto sample_for_draw=[&](const render::SampledSurfaceView& view) -> id<MTLTexture> {
+    const auto key=view.surface.id+31u*view.level+17u*view.slice+uint32_t(view.aspect);
+    auto& cached=sampled_bindings[key%sampled_bindings.size()];
+    if(cached.texture&&cached.view==view)return cached.texture;
+    auto texture=impl_->SampledView(view,error);
+    if(texture){cached.view=view;cached.texture=texture;}
+    return texture;
+  };
   // Admission validates the entire immutable plan before encoding. Metal does
   // not execute this command buffer until the final commit, so realization can
   // stream directly into it without a second, owning copy of every draw. Any
@@ -506,7 +522,7 @@ template<bool Diagnostics> Receipt FrameAdapter::SubmitFrameImpl(const std::shar
           std::array<id<MTLTexture>,26> produced{};
           bool valid=true;
           for(size_t slot=0;slot<views.size();++slot)if(views[slot]) {
-            produced[slot]=impl_->SampledView(*views[slot],error);if(!produced[slot]){valid=false;break;}
+            produced[slot]=sample_for_draw(*views[slot]);if(!produced[slot]){valid=false;break;}
           }
           if(!valid||!impl_->draws.BindProduced(*item.capture,produced,draw,error)) {
             failed_preparation(item.capture->draw.pipeline.vertex.hash,item.capture->draw.pipeline.fragment.hash);continue;
