@@ -511,7 +511,6 @@ static BOOL Theft4InstallSaveExport(NSURL *selected, NSURL *support, NSURL *docu
     UISwitch *_showFrameTime;
     Theft4FrameTimeView *_frameTimeView;
     NSTimer *_frameTimeTimer;
-    NSLayoutConstraint *_frameTimeTop;
     BOOL _sceneActive;
     BOOL _nativeProfileRequested;
     BOOL _nativeProfileFinished;
@@ -1002,16 +1001,18 @@ static void bootEvent(void *context, const char *event) {
     [self.view addSubview:_fpsLabel];
     [NSLayoutConstraint activateConstraints:@[
         [_fpsLabel.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:10],
-        [_fpsLabel.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-10],
+        [_fpsLabel.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
         [_fpsLabel.widthAnchor constraintEqualToConstant:92],
         [_fpsLabel.heightAnchor constraintEqualToConstant:32]
     ]];
     _cpuUsageView = [Theft4CPUUsageView new];
     _cpuUsageView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_cpuUsageView];
+    // Leave the edges of the screen available for the touch controls.
+    UILayoutGuide *diagnosticArea = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_cpuUsageView.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:10],
-        [_cpuUsageView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:10],
+        [_cpuUsageView.trailingAnchor constraintEqualToAnchor:diagnosticArea.centerXAnchor constant:-6],
+        [_cpuUsageView.topAnchor constraintEqualToAnchor:diagnosticArea.topAnchor constant:64],
         [_cpuUsageView.widthAnchor constraintEqualToConstant:236],
         [_cpuUsageView.heightAnchor constraintEqualToConstant:194]]];
     __weak Theft4ViewController *cpuController = self;
@@ -1034,9 +1035,9 @@ static void bootEvent(void *context, const char *event) {
         initWithTarget:self action:@selector(markPerformanceScene:)];
     [_frameTimeView addGestureRecognizer:marker];
     [self.view addSubview:_frameTimeView];
-    _frameTimeTop = [_frameTimeView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:52];
-    [NSLayoutConstraint activateConstraints:@[_frameTimeTop,
-        [_frameTimeView.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-10],
+    [NSLayoutConstraint activateConstraints:@[
+        [_frameTimeView.topAnchor constraintEqualToAnchor:diagnosticArea.topAnchor constant:64],
+        [_frameTimeView.leadingAnchor constraintEqualToAnchor:diagnosticArea.centerXAnchor constant:6],
         [_frameTimeView.widthAnchor constraintEqualToConstant:244],
         [_frameTimeView.heightAnchor constraintEqualToConstant:126]]];
     NSError *error = nil;
@@ -2641,7 +2642,6 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     [_cpuUsageView setMonitoringActive:(_gamePresentation && !_launcherDuringGame && _sceneActive && _showCPUUsage.on)];
     BOOL visible = _gamePresentation && !_launcherDuringGame && _sceneActive && _showFrameTime.on;
     _frameTimeView.hidden = !visible;
-    _frameTimeTop.constant = _showFPS.on ? 52 : 10;
     theft4_frame_time_set_enabled(visible);
     if (!visible) {
         [_frameTimeTimer invalidate];
